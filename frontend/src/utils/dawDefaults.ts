@@ -529,6 +529,261 @@ export function createDevice(type: DeviceType): Device {
           pads: createDefaultDrumPads(),
         },
       } as DrumRackDevice;
+    case 'fmsynth':
+      return {
+        id,
+        type: 'fmsynth',
+        name: 'Operator FM',
+        enabled: true,
+        params: {
+          carrierWave: 'sine',
+          modWave: 'sine',
+          fmRatio: 2,
+          fmIndex: 280,
+          modDecay: 0.35,
+          attack: 0.008,
+          decay: 0.3,
+          sustain: 0.55,
+          release: 0.3,
+          filterCutoff: 8500,
+          filterResonance: 1.5,
+          gain: 0.72,
+        },
+      };
+    case 'simpler':
+      return {
+        id,
+        type: 'simpler',
+        name: 'Simpler Sampler',
+        enabled: true,
+        params: {
+          audioAssetId: 'asset_starter_arp',
+          sampleName: 'Neon Synth Arp.wav',
+          rootNote: 60,
+          startNorm: 0,
+          endNorm: 1,
+          loop: false,
+          attack: 0.01,
+          decay: 0.35,
+          sustain: 0.85,
+          release: 0.25,
+          filterCutoff: 14000,
+          filterResonance: 1.2,
+          gain: 0.85,
+        },
+      };
+    case 'gridsynth':
+      return {
+        id,
+        type: 'gridsynth',
+        name: 'Mini-Grid Modular',
+        enabled: true,
+        params: {
+          oscAWave: 'sawtooth',
+          oscBWave: 'sine',
+          oscBDetune: 7,
+          oscBMix: 0.45,
+          noiseLevel: 0.12,
+          foldAmount: 0.35,
+          filterType: 'lowpass',
+          filterCutoff: 2800,
+          filterResonance: 3.5,
+          lfoRateHz: 2.5,
+          lfoDepth: 0.45,
+          attack: 0.01,
+          decay: 0.32,
+          sustain: 0.6,
+          release: 0.35,
+          gain: 0.65,
+          patches: {
+            oscBToFm: true,
+            noiseToFilter: true,
+            foldEnabled: true,
+            lfoToCutoff: true,
+            lfoToPitch: false,
+          },
+        },
+      };
+    case 'arpeggiator':
+      return {
+        id,
+        type: 'arpeggiator',
+        name: 'Arpeggiator',
+        enabled: true,
+        params: {
+          style: 'up',
+          rate: '1/16',
+          octaves: 2,
+          gate: 0.65,
+        },
+      };
+    case 'chord':
+      return {
+        id,
+        type: 'chord',
+        name: 'Chord Maker',
+        enabled: true,
+        params: {
+          preset: 'Min7',
+          intervals: [0, 3, 7, 10],
+          velocityScale: 0.85,
+        },
+      };
+    case 'scale':
+      return {
+        id,
+        type: 'scale',
+        name: 'Scale Lock',
+        enabled: true,
+        params: {
+          root: 9, // A
+          scaleName: 'Minor',
+        },
+      };
+    case 'ott':
+      return {
+        id,
+        type: 'ott',
+        name: 'OTT Multiband',
+        enabled: true,
+        params: {
+          depth: 0.65,
+          time: 1.0,
+          lowGain: 2.5,
+          midGain: 1.5,
+          highGain: 3.5,
+          outGain: 1.0,
+        },
+      };
+    case 'saturator':
+      return {
+        id,
+        type: 'saturator',
+        name: 'Saturator',
+        enabled: true,
+        params: {
+          mode: 'analog',
+          drive: 0.38,
+          tone: 12000,
+          output: 0.85,
+          mix: 0.85,
+        },
+      };
+    case 'chorus':
+      return {
+        id,
+        type: 'chorus',
+        name: 'Chorus-Ensemble',
+        enabled: true,
+        params: {
+          mode: 'ensemble',
+          rateHz: 0.85,
+          depth: 0.5,
+          feedback: 0.22,
+          mix: 0.42,
+        },
+      };
+    case 'utility':
+      return {
+        id,
+        type: 'utility',
+        name: 'Utility Stereo',
+        enabled: true,
+        params: {
+          gainDb: 0,
+          width: 1.0,
+          bassMonoHz: 0,
+          invertL: false,
+          invertR: false,
+        },
+      };
+    case 'eq8':
+      return {
+        id,
+        type: 'eq8',
+        name: 'EQ Eight (FFT)',
+        enabled: true,
+        params: {
+          scale: 1.0,
+          outGainDb: 0,
+          bands: [
+            { id: 1, enabled: true, type: 'highpass', freq: 32, gain: 0, q: 0.7 },
+            { id: 2, enabled: true, type: 'lowshelf', freq: 110, gain: 1.5, q: 0.8 },
+            { id: 3, enabled: true, type: 'peaking', freq: 320, gain: -1.5, q: 1.4 },
+            { id: 4, enabled: true, type: 'peaking', freq: 900, gain: 0, q: 1.2 },
+            { id: 5, enabled: true, type: 'peaking', freq: 2400, gain: 1.5, q: 1.3 },
+            { id: 6, enabled: true, type: 'peaking', freq: 5800, gain: 0, q: 1.4 },
+            { id: 7, enabled: true, type: 'highshelf', freq: 10500, gain: 2.0, q: 0.8 },
+            { id: 8, enabled: false, type: 'lowpass', freq: 18000, gain: 0, q: 0.7 },
+          ],
+        },
+      };
+    case 'wavetable':
+      return {
+        id,
+        type: 'wavetable',
+        name: 'Wavetable Synth',
+        enabled: true,
+        params: {
+          bank: 'Digital Formant',
+          position: 0.35,
+          unisonVoices: 3,
+          unisonDetune: 14,
+          subLevel: 0.35,
+          lfoRateHz: 1.2,
+          lfoToPos: 0.25,
+          filterType: 'lowpass',
+          filterCutoff: 4200,
+          filterResonance: 2.0,
+          attack: 0.015,
+          decay: 0.3,
+          sustain: 0.65,
+          release: 0.35,
+          gain: 0.68,
+        },
+      };
+    case 'limiter':
+      return {
+        id,
+        type: 'limiter',
+        name: 'Brickwall Limiter',
+        enabled: true,
+        params: {
+          ceilingDb: -0.3,
+          driveDb: 3.0,
+          releaseSec: 0.08,
+        },
+      };
+    case 'phaser':
+      return {
+        id,
+        type: 'phaser',
+        name: 'Phaser-6 Stage',
+        enabled: true,
+        params: {
+          rateHz: 0.55,
+          depth: 0.7,
+          centerHz: 900,
+          feedback: 0.45,
+          stages: 6,
+          mix: 0.5,
+        },
+      };
+    case 'autopan':
+      return {
+        id,
+        type: 'autopan',
+        name: 'Auto Pan / Tremolo',
+        enabled: true,
+        params: {
+          sync: true,
+          syncRate: '1/4',
+          rateHz: 2.0,
+          amount: 0.75,
+          phaseDeg: 180,
+          waveform: 'sine',
+        },
+      };
     case 'eq3':
       return {
         id,

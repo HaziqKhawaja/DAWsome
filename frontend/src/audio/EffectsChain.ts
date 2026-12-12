@@ -1,12 +1,20 @@
 import {
+  AutoPanDevice,
+  ChorusDevice,
   CompressorDevice,
   DelayDevice,
   Device,
   EQ3Device,
+  EQ8Device,
   FilterDevice,
   GrossBeatDevice,
   LFOToolDevice,
+  LimiterDevice,
+  OTTDevice,
+  PhaserDevice,
   ReverbDevice,
+  SaturatorDevice,
+  UtilityDevice,
 } from '../types/daw';
 import { syncRateToBeats } from '../utils/dawDefaults';
 
@@ -469,6 +477,620 @@ export function createEffectDeviceNode(
         node.port.onmessage = null;
         input.disconnect();
         node.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // OTT 3-Band Multiband Dynamics (Ableton OTT / FL Soundgoodizer)
+  if (device.type === 'ott') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const outGain = ctx.createGain();
+
+    const lowLP = ctx.createBiquadFilter();
+    lowLP.type = 'lowpass';
+    lowLP.frequency.value = 250;
+    const lowComp = ctx.createDynamicsCompressor();
+    lowComp.threshold.value = -28;
+    lowComp.ratio.value = 8;
+    lowComp.knee.value = 6;
+    const lowG = ctx.createGain();
+
+    const midHP = ctx.createBiquadFilter();
+    midHP.type = 'highpass';
+    midHP.frequency.value = 250;
+    const midLP = ctx.createBiquadFilter();
+    midLP.type = 'lowpass';
+    midLP.frequency.value = 2500;
+    const midComp = ctx.createDynamicsCompressor();
+    midComp.threshold.value = -26;
+    midComp.ratio.value = 7;
+    midComp.knee.value = 6;
+    const midG = ctx.createGain();
+
+    const hiHP = ctx.createBiquadFilter();
+    hiHP.type = 'highpass';
+    hiHP.frequency.value = 2500;
+    const hiComp = ctx.createDynamicsCompressor();
+    hiComp.threshold.value = -30;
+    hiComp.ratio.value = 10;
+    hiComp.knee.value = 6;
+    const hiG = ctx.createGain();
+
+    input.connect(dry);
+    dry.connect(output);
+
+    input.connect(lowLP);
+    lowLP.connect(lowComp);
+    lowComp.connect(lowG);
+    lowG.connect(wet);
+
+    input.connect(midHP);
+    midHP.connect(midLP);
+    midLP.connect(midComp);
+    midComp.connect(midG);
+    midG.connect(wet);
+
+    input.connect(hiHP);
+    hiHP.connect(hiComp);
+    hiComp.connect(hiG);
+    hiG.connect(wet);
+
+    wet.connect(outGain);
+    outGain.connect(output);
+
+    let currParams = { ...(device as OTTDevice).params };
+    const update = (d: Device) => {
+      const o = d as OTTDevice;
+      currParams = { ...o.params };
+      const now = ctx.currentTime;
+      const tScale = Math.max(0.1, Math.min(2.0, o.params.time));
+      [lowComp, midComp, hiComp].forEach((c) => {
+        c.attack.setTargetAtTime(0.008 * tScale, now, 0.02);
+        c.release.setTargetAtTime(0.14 * tScale, now, 0.02);
+      });
+      // Upward-style makeup compensation per band
+      lowG.gain.setTargetAtTime(Math.pow(10, (o.params.lowGain + 6) / 20), now, 0.02);
+      midG.gain.setTargetAtTime(Math.pow(10, (o.params.midGain + 5.5) / 20), now, 0.02);
+      hiG.gain.setTargetAtTime(Math.pow(10, (o.params.highGain + 7) / 20), now, 0.02);
+      outGain.gain.setTargetAtTime(Math.pow(10, o.params.outGain / 20), now, 0.02);
+
+      const m = o.enabled ? o.params.depth : 0;
+      wet.gain.setTargetAtTime(m, now, 0.015);
+      dry.gain.setTargetAtTime(1 - m, now, 0.015);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      applyModulation: (param, offsetNorm) => {
+        if (param === 'mix' || param === 'depth') {
+          const m = Math.max(0, Math.min(1, currParams.depth + offsetNorm * 0.5));
+          wet.gain.setTargetAtTime(m, ctx.currentTime, 0.02);
+          dry.gain.setTargetAtTime(1 - m, ctx.currentTime, 0.02);
+        }
+      },
+      getTelemetry: () => ({
+        phase: 0,
+        reductionDb: (lowComp.reduction + midComp.reduction + hiComp.reduction) / 3,
+      }),
+      dispose: () => {
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // Saturator / Waveshaper / Bitcrush (Ableton Saturator / FL Waveshaper)
+  if (device.type === 'saturator') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const preGain = ctx.createGain();
+    const shaper = ctx.createWaveShaper();
+    shaper.oversample = '2x';
+    const tone = ctx.createBiquadFilter();
+    tone.type = 'lowpass';
+    const outG = ctx.createGain();
+
+    input.connect(dry);
+    dry.connect(output);
+    input.connect(preGain);
+    preGain.connect(shaper);
+    shaper.connect(tone);
+    tone.connect(outG);
+    outG.connect(wet);
+    wet.connect(output);
+
+    const buildCurve = (mode: SaturatorDevice['params']['mode'], drive: number) => {
+      const n = 2048;
+      const curve = new Float32Array(new ArrayBuffer(n * 4));
+      const amt = 1 + drive * 28;
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        if (mode === 'analog') {
+          curve[i] = Math.tanh(x * (1 + drive * 8));
+        } else if (mode === 'soft') {
+          curve[i] = Math.sin((Math.PI / 2) * Math.max(-1, Math.min(1, x * (1 + drive * 4))));
+        } else if (mode === 'hard') {
+          curve[i] = Math.max(-1, Math.min(1, x * amt));
+        } else if (mode === 'fold') {
+          curve[i] = Math.sin(x * Math.PI * (1 + drive * 5));
+        } else {
+          // bitcrush staircase
+          const steps = Math.max(3, Math.round(32 - drive * 28));
+          curve[i] = Math.round(x * steps) / steps;
+        }
+      }
+      return curve;
+    };
+
+    let currParams = { ...(device as SaturatorDevice).params };
+    const update = (d: Device) => {
+      const s = d as SaturatorDevice;
+      currParams = { ...s.params };
+      const now = ctx.currentTime;
+      preGain.gain.setTargetAtTime(1 + s.params.drive * 3.5, now, 0.015);
+      shaper.curve = buildCurve(s.params.mode, s.params.drive);
+      tone.frequency.setTargetAtTime(s.params.tone, now, 0.02);
+      outG.gain.setTargetAtTime(s.params.output, now, 0.015);
+      const m = s.enabled ? s.params.mix : 0;
+      wet.gain.setTargetAtTime(m, now, 0.015);
+      dry.gain.setTargetAtTime(1 - m, now, 0.015);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      applyModulation: (param, offsetNorm) => {
+        if (param === 'cutoff' || param === 'tone') {
+          const target = Math.max(400, Math.min(19000, currParams.tone * Math.pow(2, offsetNorm * 3)));
+          tone.frequency.setTargetAtTime(target, ctx.currentTime, 0.02);
+        } else if (param === 'mix') {
+          const m = Math.max(0, Math.min(1, currParams.mix + offsetNorm * 0.5));
+          wet.gain.setTargetAtTime(m, ctx.currentTime, 0.02);
+          dry.gain.setTargetAtTime(1 - m, ctx.currentTime, 0.02);
+        }
+      },
+      dispose: () => {
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // Chorus-Ensemble / Flanger (Dual LFO stereo modulated delay lines)
+  if (device.type === 'chorus') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const delayL = ctx.createDelay(0.1);
+    const delayR = ctx.createDelay(0.1);
+    const fbL = ctx.createGain();
+    const fbR = ctx.createGain();
+    const lfoL = ctx.createOscillator();
+    const lfoR = ctx.createOscillator();
+    const depthL = ctx.createGain();
+    const depthR = ctx.createGain();
+    const merger = ctx.createChannelMerger(2);
+
+    lfoL.type = 'sine';
+    lfoR.type = 'triangle';
+    lfoL.connect(depthL);
+    lfoR.connect(depthR);
+    depthL.connect(delayL.delayTime);
+    depthR.connect(delayR.delayTime);
+    lfoL.start();
+    lfoR.start();
+
+    input.connect(dry);
+    dry.connect(output);
+
+    input.connect(delayL);
+    delayL.connect(fbL);
+    fbL.connect(delayL);
+    delayL.connect(merger, 0, 0);
+
+    input.connect(delayR);
+    delayR.connect(fbR);
+    fbR.connect(delayR);
+    delayR.connect(merger, 0, 1);
+
+    merger.connect(wet);
+    wet.connect(output);
+
+    let currParams = { ...(device as ChorusDevice).params };
+    const update = (d: Device) => {
+      const c = d as ChorusDevice;
+      currParams = { ...c.params };
+      const now = ctx.currentTime;
+      const isFlanger = c.params.mode === 'flanger';
+      const isEnsemble = c.params.mode === 'ensemble';
+      const baseDelay = isFlanger ? 0.004 : isEnsemble ? 0.018 : 0.012;
+      const modSpan = isFlanger ? 0.003 : isEnsemble ? 0.008 : 0.005;
+
+      delayL.delayTime.setTargetAtTime(baseDelay, now, 0.02);
+      delayR.delayTime.setTargetAtTime(baseDelay * 1.18, now, 0.02);
+      lfoL.frequency.setTargetAtTime(c.params.rateHz, now, 0.02);
+      lfoR.frequency.setTargetAtTime(c.params.rateHz * (isEnsemble ? 1.27 : 1.07), now, 0.02);
+      depthL.gain.setTargetAtTime(c.params.depth * modSpan, now, 0.02);
+      depthR.gain.setTargetAtTime(c.params.depth * modSpan, now, 0.02);
+      const fb = Math.max(0, Math.min(0.85, c.params.feedback));
+      fbL.gain.setTargetAtTime(fb, now, 0.02);
+      fbR.gain.setTargetAtTime(fb, now, 0.02);
+
+      const m = c.enabled ? c.params.mix : 0;
+      wet.gain.setTargetAtTime(m, now, 0.015);
+      dry.gain.setTargetAtTime(1 - m * 0.4, now, 0.015);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      applyModulation: (param, offsetNorm) => {
+        if (param === 'mix') {
+          const m = Math.max(0, Math.min(1, currParams.mix + offsetNorm * 0.5));
+          wet.gain.setTargetAtTime(m, ctx.currentTime, 0.02);
+        }
+      },
+      dispose: () => {
+        try {
+          lfoL.stop();
+          lfoR.stop();
+        } catch {}
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // Utility Stereo M/S Width, Gain, Bass Mono & Phase Invert (Ableton Utility / Bitwig Tool)
+  if (device.type === 'utility') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const gainNode = ctx.createGain();
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+
+    // M/S Matrix: Mid = 0.5*(L+R), Side = 0.5*(L-R)
+    const lToMid = ctx.createGain();
+    const rToMid = ctx.createGain();
+    const lToSide = ctx.createGain();
+    const rToSide = ctx.createGain();
+    lToMid.gain.value = 0.5;
+    rToMid.gain.value = 0.5;
+    lToSide.gain.value = 0.5;
+    rToSide.gain.value = -0.5;
+
+    const midBus = ctx.createGain();
+    const sideBus = ctx.createGain();
+    const bassMonoHP = ctx.createBiquadFilter();
+    bassMonoHP.type = 'highpass';
+    bassMonoHP.frequency.value = 20;
+
+    const sideToR = ctx.createGain();
+    sideToR.gain.value = -1;
+    const outL = ctx.createGain();
+    const outR = ctx.createGain();
+
+    input.connect(dry);
+    dry.connect(output);
+
+    input.connect(gainNode);
+    gainNode.connect(splitter);
+    splitter.connect(lToMid, 0);
+    splitter.connect(rToMid, 1);
+    splitter.connect(lToSide, 0);
+    splitter.connect(rToSide, 1);
+
+    lToMid.connect(midBus);
+    rToMid.connect(midBus);
+    lToSide.connect(bassMonoHP);
+    rToSide.connect(bassMonoHP);
+    bassMonoHP.connect(sideBus);
+
+    // Reconstruct L = Mid + Side, R = Mid - Side
+    midBus.connect(outL);
+    sideBus.connect(outL);
+    midBus.connect(outR);
+    sideBus.connect(sideToR);
+    sideToR.connect(outR);
+
+    outL.connect(merger, 0, 0);
+    outR.connect(merger, 0, 1);
+    merger.connect(wet);
+    wet.connect(output);
+
+    const update = (d: Device) => {
+      const u = d as UtilityDevice;
+      const now = ctx.currentTime;
+      const linGain = Math.pow(10, u.params.gainDb / 20);
+      gainNode.gain.setTargetAtTime(linGain, now, 0.015);
+      sideBus.gain.setTargetAtTime(Math.max(0, Math.min(2, u.params.width)), now, 0.015);
+      bassMonoHP.frequency.setTargetAtTime(
+        u.params.bassMonoHz > 20 ? u.params.bassMonoHz : 10,
+        now,
+        0.02
+      );
+      outL.gain.setTargetAtTime(u.params.invertL ? -1 : 1, now, 0.01);
+      outR.gain.setTargetAtTime(u.params.invertR ? -1 : 1, now, 0.01);
+      wet.gain.setTargetAtTime(u.enabled ? 1 : 0, now, 0.01);
+      dry.gain.setTargetAtTime(u.enabled ? 0 : 1, now, 0.01);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      dispose: () => {
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // EQ Eight — 8-Band Parametric EQ (Ableton EQ Eight / FL Parametric EQ 2)
+  if (device.type === 'eq8') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const outG = ctx.createGain();
+    const filters: BiquadFilterNode[] = [];
+    for (let i = 0; i < 8; i++) {
+      filters.push(ctx.createBiquadFilter());
+    }
+
+    input.connect(dry);
+    dry.connect(output);
+
+    let prev: AudioNode = input;
+    for (const f of filters) {
+      prev.connect(f);
+      prev = f;
+    }
+    prev.connect(outG);
+    outG.connect(wet);
+    wet.connect(output);
+
+    const update = (d: Device) => {
+      const eq = d as EQ8Device;
+      const now = ctx.currentTime;
+      const scale = Math.max(0, Math.min(2, eq.params.scale ?? 1));
+      eq.params.bands.forEach((b, idx) => {
+        const f = filters[idx];
+        if (!f) return;
+        if (!b.enabled) {
+          f.type = 'peaking';
+          f.gain.setTargetAtTime(0, now, 0.015);
+          return;
+        }
+        f.type = b.type;
+        f.frequency.setTargetAtTime(Math.max(20, Math.min(20000, b.freq)), now, 0.015);
+        f.Q.setTargetAtTime(Math.max(0.25, Math.min(12, b.q)), now, 0.015);
+        f.gain.setTargetAtTime(b.gain * scale, now, 0.015);
+      });
+      outG.gain.setTargetAtTime(Math.pow(10, (eq.params.outGainDb ?? 0) / 20), now, 0.015);
+      wet.gain.setTargetAtTime(eq.enabled ? 1 : 0, now, 0.01);
+      dry.gain.setTargetAtTime(eq.enabled ? 0 : 1, now, 0.01);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      dispose: () => {
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // Brickwall Mastering Limiter (Ableton Limiter / FL Fruity Limiter)
+  if (device.type === 'limiter') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const drive = ctx.createGain();
+    const comp = ctx.createDynamicsCompressor();
+    comp.ratio.value = 20;
+    comp.attack.value = 0.001;
+    comp.knee.value = 0;
+
+    input.connect(dry);
+    dry.connect(output);
+    input.connect(drive);
+    drive.connect(comp);
+    comp.connect(wet);
+    wet.connect(output);
+
+    const update = (d: Device) => {
+      const lim = d as LimiterDevice;
+      const now = ctx.currentTime;
+      drive.gain.setTargetAtTime(Math.pow(10, lim.params.driveDb / 20), now, 0.015);
+      comp.threshold.setTargetAtTime(Math.min(-0.1, lim.params.ceilingDb), now, 0.015);
+      comp.release.setTargetAtTime(Math.max(0.015, lim.params.releaseSec), now, 0.015);
+      wet.gain.setTargetAtTime(lim.enabled ? 1 : 0, now, 0.01);
+      dry.gain.setTargetAtTime(lim.enabled ? 0 : 1, now, 0.01);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      getTelemetry: () => ({ phase: 0, reductionDb: comp.reduction }),
+      dispose: () => {
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // 6-Stage Allpass Phaser (Ableton Phaser-Flanger / Bitwig Phaser+)
+  if (device.type === 'phaser') {
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+    const fb = ctx.createGain();
+    const stages: BiquadFilterNode[] = [];
+    for (let i = 0; i < 6; i++) {
+      const ap = ctx.createBiquadFilter();
+      ap.type = 'allpass';
+      ap.Q.value = 0.85;
+      stages.push(ap);
+    }
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    const lfoDepth = ctx.createGain();
+    lfo.connect(lfoDepth);
+    stages.forEach((ap) => lfoDepth.connect(ap.frequency));
+    lfo.start();
+
+    input.connect(dry);
+    dry.connect(output);
+
+    const sumIn = ctx.createGain();
+    input.connect(sumIn);
+    let prev: AudioNode = sumIn;
+    for (const ap of stages) {
+      prev.connect(ap);
+      prev = ap;
+    }
+    prev.connect(fb);
+    fb.connect(sumIn);
+    prev.connect(wet);
+    wet.connect(output);
+
+    let currParams = { ...(device as PhaserDevice).params };
+    const update = (d: Device) => {
+      const ph = d as PhaserDevice;
+      currParams = { ...ph.params };
+      const now = ctx.currentTime;
+      lfo.frequency.setTargetAtTime(ph.params.rateHz, now, 0.02);
+      lfoDepth.gain.setTargetAtTime(ph.params.centerHz * 0.78 * ph.params.depth, now, 0.02);
+      stages.forEach((ap, i) => {
+        const spread = 1 + (i - 2.5) * 0.14;
+        ap.frequency.setTargetAtTime(
+          Math.max(80, Math.min(12000, ph.params.centerHz * spread)),
+          now,
+          0.02
+        );
+      });
+      fb.gain.setTargetAtTime(Math.max(0, Math.min(0.88, ph.params.feedback)), now, 0.02);
+      const m = ph.enabled ? ph.params.mix : 0;
+      wet.gain.setTargetAtTime(m, now, 0.015);
+      dry.gain.setTargetAtTime(1 - m * 0.45, now, 0.015);
+    };
+    update(device);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      applyModulation: (param, offsetNorm) => {
+        if (param === 'mix') {
+          const m = Math.max(0, Math.min(1, currParams.mix + offsetNorm * 0.5));
+          wet.gain.setTargetAtTime(m, ctx.currentTime, 0.02);
+        } else if (param === 'cutoff') {
+          const target = Math.max(120, Math.min(8000, currParams.centerHz * Math.pow(2, offsetNorm * 2.5)));
+          stages.forEach((ap) => ap.frequency.setTargetAtTime(target, ctx.currentTime, 0.02));
+        }
+      },
+      dispose: () => {
+        try {
+          lfo.stop();
+        } catch {}
+        input.disconnect();
+        output.disconnect();
+      },
+    };
+  }
+
+  // Auto Pan / Stereo Tremolo (Ableton Auto Pan)
+  if (device.type === 'autopan') {
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+    const gainL = ctx.createGain();
+    const gainR = ctx.createGain();
+    const lfoL = ctx.createOscillator();
+    const lfoR = ctx.createOscillator();
+    const modDepthL = ctx.createGain();
+    const modDepthR = ctx.createGain();
+    const dry = ctx.createGain();
+    const wet = ctx.createGain();
+
+    lfoL.connect(modDepthL);
+    modDepthL.connect(gainL.gain);
+    lfoR.connect(modDepthR);
+    modDepthR.connect(gainR.gain);
+    lfoL.start();
+    lfoR.start();
+
+    input.connect(dry);
+    dry.connect(output);
+
+    input.connect(splitter);
+    splitter.connect(gainL, 0);
+    splitter.connect(gainR, 1);
+    gainL.connect(merger, 0, 0);
+    gainR.connect(merger, 0, 1);
+    merger.connect(wet);
+    wet.connect(output);
+
+    const update = (d: Device, currBpm: number) => {
+      const ap = d as AutoPanDevice;
+      const now = ctx.currentTime;
+      const rateHz = ap.params.sync
+        ? Math.max(0.05, currBpm / 60 / Math.max(0.125, syncRateToBeats(ap.params.syncRate)))
+        : ap.params.rateHz;
+      lfoL.type = ap.params.waveform;
+      lfoR.type = ap.params.waveform;
+      lfoL.frequency.setTargetAtTime(rateHz, now, 0.02);
+      lfoR.frequency.setTargetAtTime(rateHz, now, 0.02);
+
+      const amt = Math.max(0, Math.min(1, ap.params.amount)) * 0.5;
+      // 180 deg = inverted R modulation (true stereo auto-pan); 0 deg = in-phase tremolo!
+      const phaseCos = Math.cos((ap.params.phaseDeg * Math.PI) / 180);
+      gainL.gain.setTargetAtTime(1 - amt, now, 0.02);
+      gainR.gain.setTargetAtTime(1 - amt, now, 0.02);
+      modDepthL.gain.setTargetAtTime(amt, now, 0.02);
+      modDepthR.gain.setTargetAtTime(amt * phaseCos, now, 0.02);
+
+      wet.gain.setTargetAtTime(ap.enabled ? 1 : 0, now, 0.01);
+      dry.gain.setTargetAtTime(ap.enabled ? 0 : 1, now, 0.01);
+    };
+    update(device, bpm);
+
+    return {
+      deviceId: device.id,
+      type: device.type,
+      input,
+      output,
+      update,
+      dispose: () => {
+        try {
+          lfoL.stop();
+          lfoR.stop();
+        } catch {}
+        input.disconnect();
         output.disconnect();
       },
     };

@@ -11,6 +11,7 @@ interface KnobProps {
   color?: string;
   size?: number;
   log?: boolean;
+  tooltip?: string;
   format?: (v: number) => string;
   onChange: (val: number) => void;
 }
@@ -25,6 +26,7 @@ export const Knob: React.FC<KnobProps> = ({
   color = '#22d3ee',
   size = 38,
   log = false,
+  tooltip,
   format,
   onChange,
 }) => {
@@ -106,7 +108,11 @@ export const Knob: React.FC<KnobProps> = ({
         onDoubleClick={() => {
           if (defaultValue !== undefined) onChange(defaultValue);
         }}
-        title={`${label}: ${displayVal} (Drag vertically, Shift for fine, Double-click to reset)`}
+        title={
+          tooltip
+            ? `${label}: ${displayVal} — ${tooltip} (Drag vertically, Shift=fine, Dbl-click=reset)`
+            : `${label}: ${displayVal} — Drag vertically · Shift for fine · Double-click to reset`
+        }
       >
         <svg width={size} height={size}>
           <path

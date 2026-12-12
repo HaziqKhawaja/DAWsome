@@ -2,16 +2,26 @@ import {
   AudioClip,
   Device,
   DrumRackDevice,
+  FMSynthDevice,
+  GridSynthDevice,
   LFOToolDevice,
   MasterTrack,
   MidiClip,
   PolySynthDevice,
+  SimplerDevice,
   Track,
+  WavetableDevice,
 } from '../types/daw';
+import { applySwingToBeat, evaluateAutomationPoints, evaluateLane } from '../utils/automationUtils';
+import { applyMidiFxChain, isInstrumentType, isMidiFxType } from '../utils/midiFxUtils';
 import { audioAssets } from './AudioAssetRegistry';
 import { DrumRack } from './DrumRack';
 import { createEffectDeviceNode, DeviceLiveTelemetry, ManagedDeviceNode } from './EffectsChain';
+import { FMSynth } from './FMSynth';
+import { GridSynth } from './GridSynth';
 import { PolySynth } from './PolySynth';
+import { SimplerInstrument } from './SimplerInstrument';
+import { WavetableSynth } from './WavetableSynth';
 
 interface TrackChannel {
   trackId: string;
@@ -19,16 +29,22 @@ interface TrackChannel {
   chainInput: GainNode;
   trackGain: GainNode;
   panner: StereoPannerNode;
+  sendGains: Map<string, GainNode>;
   analyserL: AnalyserNode;
   analyserR: AnalyserNode;
   splitter: ChannelSplitterNode;
   polySynth?: PolySynth;
   drumRack?: DrumRack;
+  fmSynth?: FMSynth;
+  simpler?: SimplerInstrument;
+  gridSynth?: GridSynth;
+  wavetableSynth?: WavetableSynth;
   instrumentDeviceId?: string;
   fxNodes: ManagedDeviceNode[];
   fxSignature: string;
   activeSources: Set<AudioBufferSourceNode>;
   devicesRef: Device[];
+  destinationId: string; // 'trk_master' or parent submix trackId
 }
 
 export class AudioEngine {
@@ -42,6 +58,7 @@ export class AudioEngine {
   private masterLimiter: DynamicsCompressorNode | null = null;
   private masterAnalyserL: AnalyserNode | null = null;
   private masterAnalyserR: AnalyserNode | null = null;
+  private masterSpectrumAnalyser: AnalyserNode | null = null;
   private masterFxNodes: ManagedDeviceNode[] = [];
   private masterFxSignature = '';
   private masterTrackSnapshot: MasterTrack | null = null;
@@ -49,11 +66,23 @@ export class AudioEngine {
   private channels = new Map<string, TrackChannel>();
   private tracksSnapshot: Track[] = [];
   private bpm = 124;
+  private swingAmount = 0; // 0..100%
   private masterVolume = 0.85;
-  private loopEnabled = true;
+  private loopEnabled = false;
   private loopStartBeat = 0;
   private loopEndBeat = 16;
   private metronomeEnabled = false;
+
+  // Ableton / Bitwig Session View Clip Launcher state
+  private sessionPlaying = new Map<
+    string,
+    { slotIndex: number; clip: MidiClip | AudioClip; originAbsBeat: number }
+  >();
+  private sessionQueued = new Map<
+    string,
+    { slotIndex: number; clip: MidiClip | AudioClip | null; launchAbsBeat: number }
+  >();
+  private launchQuantizeBeats = 4; // 1 bar default
 
   // Continuous loop-aware lookahead transport scheduler
   private isPlaying = false;
@@ -72,8 +101,10 @@ export class AudioEngine {
   private recordStartBeat = 0;
   private recordTrackId: string | null = null;
 
-  // Meter scratch buffer
+  // Meter scratch buffer & Bitwig universal modulator loop
   private meterData = new Float32Array(256);
+  private modulatorTimer: number | null = null;
+  private randomModCache = new Map<string, { lastStep: number; value: number }>();
 
   async init(): Promise<AudioContext> {
     if (!this.ctx) {
@@ -96,12 +127,16 @@ export class AudioEngine {
       this.masterAnalyserR = this.ctx.createAnalyser();
       this.masterAnalyserL.fftSize = 256;
       this.masterAnalyserR.fftSize = 256;
+      this.masterSpectrumAnalyser = this.ctx.createAnalyser();
+      this.masterSpectrumAnalyser.fftSize = 1024;
+      this.masterSpectrumAnalyser.smoothingTimeConstant = 0.78;
 
       this.masterChainInput.connect(this.masterGain);
       this.masterGain.connect(this.masterPanner);
       this.masterPanner.connect(this.masterLimiter);
       this.masterLimiter.connect(this.ctx.destination);
       this.masterLimiter.connect(splitter);
+      this.masterLimiter.connect(this.masterSpectrumAnalyser);
       splitter.connect(this.masterAnalyserL, 0);
       splitter.connect(this.masterAnalyserR, 1);
 
@@ -122,6 +157,11 @@ export class AudioEngine {
       if (this.tracksSnapshot.length > 0) {
         this.syncTracks(this.tracksSnapshot);
       }
+
+      // Start continuous Bitwig Universal Device Modulator engine (30fps modulation dispatch)
+      if (this.modulatorTimer === null) {
+        this.modulatorTimer = window.setInterval(() => this.tickDeviceModulators(), 33);
+      }
     }
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
@@ -139,6 +179,7 @@ export class AudioEngine {
 
   setTransportConfig(cfg: {
     bpm: number;
+    swingAmount?: number;
     loopEnabled: boolean;
     loopStartBeat: number;
     loopEndBeat: number;
@@ -164,6 +205,9 @@ export class AudioEngine {
     }
 
     this.bpm = cfg.bpm;
+    if (typeof cfg.swingAmount === 'number') {
+      this.swingAmount = Math.max(0, Math.min(100, cfg.swingAmount));
+    }
     this.loopEnabled = cfg.loopEnabled;
     this.loopStartBeat = cfg.loopStartBeat;
     this.loopEndBeat = Math.max(cfg.loopStartBeat + 1, cfg.loopEndBeat);
@@ -200,7 +244,7 @@ export class AudioEngine {
     this.masterPanner.pan.setTargetAtTime(master.pan, now, 0.015);
 
     const fxDevices = master.devices.filter(
-      (d) => d.type !== 'polysynth' && d.type !== 'drumrack'
+      (d) => !isInstrumentType(d.type) && !isMidiFxType(d.type)
     );
     const sig =
       fxDevices.map((d) => `${d.id}:${d.type}`).join('|') + (this.workletsReady ? ':w1' : ':w0');
@@ -251,6 +295,9 @@ export class AudioEngine {
 
     const anySolo = tracks.some((t) => t.solo);
     const activeIds = new Set(tracks.map((t) => t.id));
+    const submixIds = new Set(tracks.filter((t) => t.type === 'submix').map((t) => t.id));
+    const returnTracks = tracks.filter((t) => t.type === 'return');
+    const returnIds = new Set(returnTracks.map((t) => t.id));
 
     for (const [id, ch] of this.channels.entries()) {
       if (!activeIds.has(id)) {
@@ -259,13 +306,69 @@ export class AudioEngine {
       }
     }
 
+    // Pass 1: Ensure every track (including submixes & returns) has a channel created
     for (const track of tracks) {
-      let ch = this.channels.get(track.id);
-      if (!ch) {
-        ch = this.createChannel(track);
+      if (!this.channels.has(track.id)) {
+        const ch = this.createChannel(track);
         this.channels.set(track.id, ch);
       }
-      this.updateChannel(ch, track, anySolo);
+    }
+
+    // Pass 2: Route outputs (child -> parent submix chainInput, or -> masterChainInput) & wire Return Sends
+    for (const track of tracks) {
+      const ch = this.channels.get(track.id)!;
+      const desiredDest =
+        track.type !== 'submix' &&
+        track.type !== 'return' &&
+        track.parentSubmixId &&
+        submixIds.has(track.parentSubmixId)
+          ? track.parentSubmixId
+          : 'trk_master';
+
+      if (ch.destinationId !== desiredDest) {
+        ch.panner.disconnect();
+        if (desiredDest === 'trk_master') {
+          ch.panner.connect(this.masterChainInput);
+        } else {
+          const parentCh = this.channels.get(desiredDest);
+          ch.panner.connect(parentCh ? parentCh.chainInput : this.masterChainInput);
+        }
+        ch.panner.connect(ch.splitter);
+        // Reconnect existing send gains after panner disconnect
+        ch.sendGains.forEach((sg) => {
+          ch.panner.connect(sg);
+        });
+        ch.destinationId = desiredDest;
+      }
+
+      // Sync Send routing to all Return Tracks (only for non-return tracks to avoid feedback loops)
+      if (track.type !== 'return') {
+        // Remove stale sends
+        for (const [retId, sg] of ch.sendGains.entries()) {
+          if (!returnIds.has(retId)) {
+            sg.disconnect();
+            ch.sendGains.delete(retId);
+          }
+        }
+        // Connect / update active return sends
+        const now = this.ctx.currentTime;
+        for (const ret of returnTracks) {
+          const retCh = this.channels.get(ret.id);
+          if (!retCh) continue;
+          let sg = ch.sendGains.get(ret.id);
+          if (!sg) {
+            sg = this.ctx.createGain();
+            sg.gain.value = 0;
+            ch.panner.connect(sg);
+            sg.connect(retCh.chainInput);
+            ch.sendGains.set(ret.id, sg);
+          }
+          const sendLevel = Math.max(0, Math.min(1, track.sends?.[ret.id] ?? 0));
+          sg.gain.setTargetAtTime(sendLevel, now, 0.015);
+        }
+      }
+
+      this.updateChannel(ch, track, anySolo, tracks);
     }
   }
 
@@ -294,6 +397,7 @@ export class AudioEngine {
       chainInput,
       trackGain,
       panner,
+      sendGains: new Map(),
       analyserL,
       analyserR,
       splitter,
@@ -301,28 +405,61 @@ export class AudioEngine {
       fxSignature: '',
       activeSources: new Set(),
       devicesRef: track.devices,
+      destinationId: 'trk_master',
     };
   }
 
-  private updateChannel(ch: TrackChannel, track: Track, anySolo: boolean) {
+  private updateChannel(ch: TrackChannel, track: Track, anySolo: boolean, allTracks: Track[]) {
     const ctx = this.ctx!;
     ch.devicesRef = track.devices;
 
-    const audible = anySolo ? track.solo : !track.muted;
+    let audible = true;
+    if (track.type === 'return') {
+      // Return buses remain audible when another track is soloed (unless muted themselves, or if a return itself is soloed)
+      const anyReturnSolo = allTracks.some((t) => t.type === 'return' && t.solo);
+      audible = anyReturnSolo ? track.solo && !track.muted : !track.muted;
+    } else if (track.type === 'submix') {
+      const hasSoloChild = allTracks.some((t) => t.parentSubmixId === track.id && t.solo);
+      audible = anySolo ? (track.solo || hasSoloChild) && !track.muted : !track.muted;
+    } else {
+      const parentSubmix = track.parentSubmixId
+        ? allTracks.find((t) => t.id === track.parentSubmixId)
+        : undefined;
+      const parentSoloed = Boolean(parentSubmix?.solo);
+      audible = anySolo ? (track.solo || (parentSoloed && !track.muted)) : !track.muted;
+    }
+
     const now = ctx.currentTime;
     ch.trackGain.gain.setTargetAtTime(audible ? track.volume : 0, now, 0.015);
     ch.panner.pan.setTargetAtTime(track.pan, now, 0.015);
 
     const instDev = !track.frozen
-      ? track.devices.find((d) => d.type === 'polysynth' || d.type === 'drumrack')
+      ? track.devices.find((d) => isInstrumentType(d.type))
       : undefined;
+
+    const clearInstruments = () => {
+      ch.polySynth?.releaseAll();
+      ch.polySynth?.output.disconnect();
+      ch.drumRack?.output.disconnect();
+      ch.fmSynth?.releaseAll();
+      ch.fmSynth?.output.disconnect();
+      ch.simpler?.releaseAll();
+      ch.simpler?.output.disconnect();
+      ch.gridSynth?.releaseAll();
+      ch.gridSynth?.output.disconnect();
+      ch.wavetableSynth?.releaseAll();
+      ch.wavetableSynth?.output.disconnect();
+      ch.polySynth = undefined;
+      ch.drumRack = undefined;
+      ch.fmSynth = undefined;
+      ch.simpler = undefined;
+      ch.gridSynth = undefined;
+      ch.wavetableSynth = undefined;
+    };
 
     if (instDev && instDev.type === 'polysynth') {
       if (ch.instrumentDeviceId !== instDev.id || !ch.polySynth) {
-        ch.polySynth?.releaseAll();
-        ch.polySynth?.output.disconnect();
-        ch.drumRack?.output.disconnect();
-        ch.drumRack = undefined;
+        clearInstruments();
         ch.polySynth = new PolySynth(ctx, (instDev as PolySynthDevice).params);
         ch.polySynth.output.connect(ch.chainInput);
         ch.instrumentDeviceId = instDev.id;
@@ -331,28 +468,57 @@ export class AudioEngine {
       }
     } else if (instDev && instDev.type === 'drumrack') {
       if (ch.instrumentDeviceId !== instDev.id || !ch.drumRack) {
-        ch.polySynth?.releaseAll();
-        ch.polySynth?.output.disconnect();
-        ch.polySynth = undefined;
-        ch.drumRack?.output.disconnect();
+        clearInstruments();
         ch.drumRack = new DrumRack(ctx, (instDev as DrumRackDevice).params);
         ch.drumRack.output.connect(ch.chainInput);
         ch.instrumentDeviceId = instDev.id;
       } else {
         ch.drumRack.updateParams((instDev as DrumRackDevice).params);
       }
+    } else if (instDev && instDev.type === 'fmsynth') {
+      if (ch.instrumentDeviceId !== instDev.id || !ch.fmSynth) {
+        clearInstruments();
+        ch.fmSynth = new FMSynth(ctx, (instDev as FMSynthDevice).params);
+        ch.fmSynth.output.connect(ch.chainInput);
+        ch.instrumentDeviceId = instDev.id;
+      } else {
+        ch.fmSynth.updateParams((instDev as FMSynthDevice).params);
+      }
+    } else if (instDev && instDev.type === 'simpler') {
+      if (ch.instrumentDeviceId !== instDev.id || !ch.simpler) {
+        clearInstruments();
+        ch.simpler = new SimplerInstrument(ctx, (instDev as SimplerDevice).params);
+        ch.simpler.output.connect(ch.chainInput);
+        ch.instrumentDeviceId = instDev.id;
+      } else {
+        ch.simpler.updateParams((instDev as SimplerDevice).params);
+      }
+    } else if (instDev && instDev.type === 'gridsynth') {
+      if (ch.instrumentDeviceId !== instDev.id || !ch.gridSynth) {
+        clearInstruments();
+        ch.gridSynth = new GridSynth(ctx, (instDev as GridSynthDevice).params);
+        ch.gridSynth.output.connect(ch.chainInput);
+        ch.instrumentDeviceId = instDev.id;
+      } else {
+        ch.gridSynth.updateParams((instDev as GridSynthDevice).params);
+      }
+    } else if (instDev && instDev.type === 'wavetable') {
+      if (ch.instrumentDeviceId !== instDev.id || !ch.wavetableSynth) {
+        clearInstruments();
+        ch.wavetableSynth = new WavetableSynth(ctx, (instDev as WavetableDevice).params);
+        ch.wavetableSynth.output.connect(ch.chainInput);
+        ch.instrumentDeviceId = instDev.id;
+      } else {
+        ch.wavetableSynth.updateParams((instDev as WavetableDevice).params);
+      }
     } else if (ch.instrumentDeviceId) {
-      ch.polySynth?.releaseAll();
-      ch.polySynth?.output.disconnect();
-      ch.drumRack?.output.disconnect();
-      ch.polySynth = undefined;
-      ch.drumRack = undefined;
+      clearInstruments();
       ch.instrumentDeviceId = undefined;
     }
 
     const fxDevices = track.frozen
       ? []
-      : track.devices.filter((d) => d.type !== 'polysynth' && d.type !== 'drumrack');
+      : track.devices.filter((d) => !isInstrumentType(d.type) && !isMidiFxType(d.type));
 
     const sig =
       fxDevices.map((d) => `${d.id}:${d.type}`).join('|') + (this.workletsReady ? ':w1' : ':w0');
@@ -382,8 +548,12 @@ export class AudioEngine {
       const bipolar = lfoValue * 2 - 1;
       for (const target of lfoDev.params.modTargets) {
         const amount = bipolar * target.amount;
-        if (ch.instrumentDeviceId === target.targetDeviceId && ch.polySynth) {
-          ch.polySynth.applyModulation(target.targetParam, amount);
+        if (ch.instrumentDeviceId === target.targetDeviceId) {
+          ch.polySynth?.applyModulation(target.targetParam, amount);
+          ch.fmSynth?.applyModulation(target.targetParam, amount);
+          ch.simpler?.applyModulation(target.targetParam, amount);
+          ch.gridSynth?.applyModulation(target.targetParam, amount);
+          ch.wavetableSynth?.applyModulation(target.targetParam, amount);
         } else {
           const targetNode = ch.fxNodes.find((n) => n.deviceId === target.targetDeviceId);
           targetNode?.applyModulation?.(target.targetParam, amount);
@@ -412,6 +582,8 @@ export class AudioEngine {
     ch.fxNodes.forEach((n) => n.dispose());
     ch.inputGain.disconnect();
     ch.chainInput.disconnect();
+    ch.sendGains.forEach((sg) => sg.disconnect());
+    ch.sendGains.clear();
     ch.trackGain.disconnect();
     ch.panner.disconnect();
   }
@@ -529,7 +701,140 @@ export class AudioEngine {
       });
       ch.activeSources.clear();
       ch.polySynth?.releaseAll();
+      ch.fmSynth?.releaseAll();
+      ch.simpler?.releaseAll();
+      ch.gridSynth?.releaseAll();
+      ch.wavetableSynth?.releaseAll();
     });
+  }
+
+  private scheduleInstrumentNote(
+    ch: TrackChannel,
+    pitch: number,
+    velocity: number,
+    when: number,
+    durSec: number
+  ) {
+    if (ch.polySynth) {
+      ch.polySynth.scheduleNote(pitch, velocity, when, durSec);
+    } else if (ch.fmSynth) {
+      ch.fmSynth.scheduleNote(pitch, velocity, when, durSec);
+    } else if (ch.simpler) {
+      ch.simpler.scheduleNote(pitch, velocity, when, durSec);
+    } else if (ch.gridSynth) {
+      ch.gridSynth.scheduleNote(pitch, velocity, when, durSec);
+    } else if (ch.wavetableSynth) {
+      ch.wavetableSynth.scheduleNote(pitch, velocity, when, durSec);
+    } else if (ch.drumRack) {
+      ch.drumRack.triggerPad(pitch, velocity, when);
+    }
+  }
+
+  // ==================== SESSION VIEW CLIP LAUNCHER ====================
+
+  setLaunchQuantizeBeats(beats: number) {
+    this.launchQuantizeBeats = Math.max(0, beats);
+  }
+
+  private computeNextQuantizedAbsBeat(): number {
+    if (!this.isPlaying || this.launchQuantizeBeats <= 0.001) {
+      return this.absBeat;
+    }
+    const q = this.launchQuantizeBeats;
+    const next = Math.ceil((this.absBeat + 0.01) / q) * q;
+    return next;
+  }
+
+  async launchSessionClip(trackId: string, slotIndex: number, clip: MidiClip | AudioClip) {
+    await this.init();
+    if (!this.isPlaying) {
+      // Auto-start transport when launching a clip in Session View like Ableton!
+      this.sessionPlaying.set(trackId, { slotIndex, clip, originAbsBeat: 0 });
+      this.sessionQueued.delete(trackId);
+      await this.play(this.currentBeat);
+      return;
+    }
+    const launchAbs = this.computeNextQuantizedAbsBeat();
+    if (launchAbs <= this.absBeat + 0.02) {
+      this.activateSessionClipNow(trackId, slotIndex, clip, this.absBeat);
+    } else {
+      this.sessionQueued.set(trackId, { slotIndex, clip, launchAbsBeat: launchAbs });
+    }
+  }
+
+  stopSessionTrack(trackId: string) {
+    if (!this.isPlaying || this.launchQuantizeBeats <= 0.001) {
+      this.sessionPlaying.delete(trackId);
+      this.sessionQueued.delete(trackId);
+      const ch = this.channels.get(trackId);
+      if (ch) {
+        ch.activeSources.forEach((s) => {
+          try {
+            s.stop();
+          } catch {}
+        });
+        ch.activeSources.clear();
+        ch.polySynth?.releaseAll();
+      }
+      return;
+    }
+    const launchAbs = this.computeNextQuantizedAbsBeat();
+    this.sessionQueued.set(trackId, { slotIndex: -1, clip: null, launchAbsBeat: launchAbs });
+  }
+
+  stopAllSessionClips() {
+    this.sessionPlaying.clear();
+    this.sessionQueued.clear();
+    this.stopAllActiveVoices();
+  }
+
+  private activateSessionClipNow(
+    trackId: string,
+    slotIndex: number,
+    clip: MidiClip | AudioClip | null,
+    originAbsBeat: number
+  ) {
+    const ch = this.channels.get(trackId);
+    if (ch) {
+      ch.activeSources.forEach((s) => {
+        try {
+          s.stop();
+        } catch {}
+      });
+      ch.activeSources.clear();
+      ch.polySynth?.releaseAll();
+    }
+    if (!clip) {
+      this.sessionPlaying.delete(trackId);
+    } else {
+      this.sessionPlaying.set(trackId, { slotIndex, clip, originAbsBeat });
+    }
+  }
+
+  getSessionTrackStatus(trackId: string): {
+    playingSlot: number | null;
+    queuedSlot: number | null;
+    stopping: boolean;
+    progress: number;
+  } {
+    const playing = this.sessionPlaying.get(trackId);
+    const queued = this.sessionQueued.get(trackId);
+    let progress = 0;
+    if (playing && this.isPlaying) {
+      const len = Math.max(0.25, playing.clip.durationBeats);
+      const liveAbs = this.absBeat + Math.max(0, (this.ctx?.currentTime ?? 0) - this.lastTickTime) * (this.bpm / 60);
+      progress = (((liveAbs - playing.originAbsBeat) % len) + len) % len / len;
+    }
+    return {
+      playingSlot: playing ? playing.slotIndex : null,
+      queuedSlot: queued && queued.clip ? queued.slotIndex : null,
+      stopping: Boolean(queued && !queued.clip),
+      progress,
+    };
+  }
+
+  hasActiveSessionClips(): boolean {
+    return this.sessionPlaying.size > 0 || this.sessionQueued.size > 0;
   }
 
   private schedulerTick() {
@@ -544,6 +849,9 @@ export class AudioEngine {
     }
 
     this.currentBeat = this.mapAbsBeatToSongBeat(this.absBeat);
+
+    // Evaluate real-time track automation envelopes at current playhead beat
+    this.applyAutomationAtBeat(this.currentBeat, now);
 
     // Clamp cleanly if un-looped playback reaches the end of the 32-bar arrangement
     if (!this.loopEnabled && this.currentBeat >= 128) {
@@ -629,10 +937,34 @@ export class AudioEngine {
       }
     }
 
-    // 2. Schedule Track Clips
+    // 2. Process queued Session Clip transitions falling inside [chunkStartAbs, chunkEndAbs)
+    const chunkEndAbs = chunkStartAbs + (songTo - songFrom);
+    for (const [trackId, q] of Array.from(this.sessionQueued.entries())) {
+      if (q.launchAbsBeat <= chunkEndAbs + EPS) {
+        this.activateSessionClipNow(trackId, q.slotIndex, q.clip, q.launchAbsBeat);
+        this.sessionQueued.delete(trackId);
+      }
+    }
+
+    // 3. Schedule Track Clips (Session Clip overrides Arrangement clips on that track when active)
     for (const track of this.tracksSnapshot) {
       const ch = this.channels.get(track.id);
       if (!ch) continue;
+
+      const activeSess = this.sessionPlaying.get(track.id);
+      if (activeSess) {
+        this.scheduleSessionClipChunk(
+          ch,
+          track,
+          activeSess.clip,
+          activeSess.originAbsBeat,
+          chunkStartAbs,
+          chunkEndAbs,
+          baseTime,
+          beatsPerSec
+        );
+        continue;
+      }
 
       for (const clip of track.clips) {
         if (clip.muted) continue;
@@ -659,6 +991,75 @@ export class AudioEngine {
             const when = beatToAudioTime(clip.startBeat);
             this.triggerAudioClip(ch, clip, when, 0);
           }
+        }
+      }
+    }
+  }
+
+  private scheduleSessionClipChunk(
+    ch: TrackChannel,
+    track: Track,
+    clip: MidiClip | AudioClip,
+    originAbsBeat: number,
+    chunkStartAbs: number,
+    chunkEndAbs: number,
+    baseTime: number,
+    beatsPerSec: number
+  ) {
+    const EPS = 1e-5;
+    const loopLen = Math.max(0.25, clip.durationBeats);
+    const absToAudioTime = (eventAbs: number) =>
+      Math.max(this.ctx!.currentTime + 0.001, baseTime + (eventAbs - this.absBeat) / beatsPerSec);
+
+    if (clip.type === 'midi' && !track.frozen) {
+      const lfoRetrigger = track.devices.some(
+        (d) => d.type === 'lfotool' && d.enabled && d.params.retriggerMidi
+      );
+      const now = this.ctx!.currentTime;
+      const firstK = Math.max(0, Math.floor((chunkStartAbs - originAbsBeat) / loopLen) - 1);
+      const lastK = Math.ceil((chunkEndAbs - originAbsBeat) / loopLen);
+      for (let k = firstK; k <= lastK; k++) {
+        const cycleAbs = originAbsBeat + k * loopLen;
+        for (const note of clip.notes) {
+          const noteAbs = applySwingToBeat(cycleAbs + note.startBeat, this.swingAmount);
+          if (noteAbs < originAbsBeat - EPS) continue;
+          if (noteAbs >= chunkStartAbs - EPS && noteAbs < chunkEndAbs - EPS) {
+            const chance = note.chance ?? 1;
+            if (chance < 0.999 && Math.random() > chance) continue;
+            const when = absToAudioTime(noteAbs);
+            const durSec = Math.max(0.03, Math.min(note.durationBeats, loopLen - note.startBeat) / beatsPerSec);
+            const repeats = Math.max(1, Math.min(8, Math.round(note.repeats ?? 1)));
+            const expanded = applyMidiFxChain(
+              note.pitch,
+              note.velocity,
+              Math.min(note.durationBeats, loopLen - note.startBeat),
+              track.devices
+            );
+            for (const ev of expanded) {
+              const evWhen = when + ev.offsetBeats / beatsPerSec;
+              const evDurSec = Math.max(0.03, ev.durationBeats / beatsPerSec);
+              const subDur = evDurSec / repeats;
+              for (let r = 0; r < repeats; r++) {
+                const hitWhen = evWhen + r * subDur;
+                const hitVel = r === 0 ? ev.velocity : Math.max(0.25, ev.velocity * (1 - r * 0.06));
+                this.scheduleInstrumentNote(ch, ev.pitch, hitVel, hitWhen, Math.max(0.025, subDur * 0.92));
+              }
+            }
+            if (lfoRetrigger) {
+              const delayMs = Math.max(0, (when - now) * 1000);
+              window.setTimeout(() => ch.fxNodes.forEach((fx) => fx.onMidiRetrigger?.()), delayMs);
+            }
+          }
+        }
+      }
+    } else if (clip.type === 'audio') {
+      const firstK = Math.max(0, Math.floor((chunkStartAbs - originAbsBeat) / loopLen));
+      const lastK = Math.ceil((chunkEndAbs - originAbsBeat) / loopLen);
+      for (let k = firstK; k <= lastK; k++) {
+        const segAbs = originAbsBeat + k * loopLen;
+        if (segAbs >= chunkStartAbs - EPS && segAbs < chunkEndAbs - EPS) {
+          const when = absToAudioTime(segAbs);
+          this.triggerAudioClip(ch, clip, when, 0, loopLen / beatsPerSec);
         }
       }
     }
@@ -708,21 +1109,34 @@ export class AudioEngine {
     const now = this.ctx!.currentTime;
     const slip = clip.contentOffsetBeats || 0;
 
-    const triggerNoteAt = (note: MidiClip['notes'][number], absStart: number, maxLimitBeat: number) => {
+    const triggerNoteAt = (note: MidiClip['notes'][number], rawAbsStart: number, maxLimitBeat: number) => {
+      const absStart = applySwingToBeat(rawAbsStart, this.swingAmount);
       if (absStart < clip.startBeat - EPS || absStart >= clipEnd - EPS) return;
       if (absStart >= songFrom - EPS && absStart < songTo - EPS) {
+        // Bitwig-style Note Probability / Chance operator
+        const chance = note.chance ?? 1;
+        if (chance < 0.999 && Math.random() > chance) return;
+
         const when = beatToAudioTime(absStart);
         let maxEndBeat = Math.min(clipEnd, maxLimitBeat);
         if (this.loopEnabled && absStart < this.loopEndBeat) {
           maxEndBeat = Math.min(maxEndBeat, this.loopEndBeat);
         }
         const clampedDurBeats = Math.max(0.05, Math.min(note.durationBeats, maxEndBeat - absStart));
-        const durSec = Math.max(0.03, clampedDurBeats / beatsPerSec);
 
-        if (ch.polySynth) {
-          ch.polySynth.scheduleNote(note.pitch, note.velocity, when, durSec);
-        } else if (ch.drumRack) {
-          ch.drumRack.triggerPad(note.pitch, note.velocity, when);
+        // Expand note through Track MIDI FX chain (Scale -> Chord -> Arpeggiator) + Bitwig Ratchets
+        const repeats = Math.max(1, Math.min(8, Math.round(note.repeats ?? 1)));
+        const expanded = applyMidiFxChain(note.pitch, note.velocity, clampedDurBeats, track.devices);
+
+        for (const ev of expanded) {
+          const evWhen = when + ev.offsetBeats / beatsPerSec;
+          const evDurSec = Math.max(0.03, ev.durationBeats / beatsPerSec);
+          const subDurSec = evDurSec / repeats;
+          for (let r = 0; r < repeats; r++) {
+            const hitWhen = evWhen + r * subDurSec;
+            const hitVel = r === 0 ? ev.velocity : Math.max(0.25, ev.velocity * (1 - r * 0.06));
+            this.scheduleInstrumentNote(ch, ev.pitch, hitVel, hitWhen, Math.max(0.025, subDurSec * 0.92));
+          }
         }
 
         if (lfoRetrigger) {
@@ -846,12 +1260,25 @@ export class AudioEngine {
     await this.init();
     const ch = this.channels.get(trackId);
     if (!ch) return;
-    if (ch.polySynth) {
-      ch.polySynth.noteOn(midi, velocity);
-    } else if (ch.drumRack) {
-      ch.drumRack.triggerPad(midi, velocity);
-    }
     const track = this.tracksSnapshot.find((t) => t.id === trackId);
+    // Apply Scale & Chord live MIDI FX (non-arp) when playing keyboard!
+    const liveDevs = (track?.devices || []).filter((d) => d.type === 'scale' || d.type === 'chord');
+    const expanded = applyMidiFxChain(midi, velocity, 1, liveDevs);
+    for (const ev of expanded) {
+      if (ch.polySynth) {
+        ch.polySynth.noteOn(ev.pitch, ev.velocity);
+      } else if (ch.fmSynth) {
+        ch.fmSynth.noteOn(ev.pitch, ev.velocity);
+      } else if (ch.simpler) {
+        ch.simpler.noteOn(ev.pitch, ev.velocity);
+      } else if (ch.gridSynth) {
+        ch.gridSynth.noteOn(ev.pitch, ev.velocity);
+      } else if (ch.wavetableSynth) {
+        ch.wavetableSynth.noteOn(ev.pitch, ev.velocity);
+      } else if (ch.drumRack) {
+        ch.drumRack.triggerPad(ev.pitch, ev.velocity);
+      }
+    }
     if (track?.devices.some((d) => d.type === 'lfotool' && d.enabled && d.params.retriggerMidi)) {
       ch.fxNodes.forEach((fx) => fx.onMidiRetrigger?.());
     }
@@ -859,7 +1286,117 @@ export class AudioEngine {
 
   liveNoteOff(trackId: string, midi: number) {
     const ch = this.channels.get(trackId);
-    ch?.polySynth?.noteOff(midi);
+    if (!ch) return;
+    const track = this.tracksSnapshot.find((t) => t.id === trackId);
+    const liveDevs = (track?.devices || []).filter((d) => d.type === 'scale' || d.type === 'chord');
+    const expanded = applyMidiFxChain(midi, 0.8, 1, liveDevs);
+    for (const ev of expanded) {
+      ch.polySynth?.noteOff(ev.pitch);
+      ch.fmSynth?.noteOff(ev.pitch);
+      ch.simpler?.noteOff(ev.pitch);
+      ch.gridSynth?.noteOff(ev.pitch);
+      ch.wavetableSynth?.noteOff(ev.pitch);
+    }
+  }
+
+  // ==================== BITWIG UNIVERSAL DEVICE MODULATORS ENGINE ====================
+
+  private tickDeviceModulators() {
+    if (!this.ctx) return;
+    const tSec = this.ctx.currentTime;
+    const beat = this.getPlayheadBeat();
+
+    const evalDeviceModulators = (
+      devices: Device[],
+      dispatch: (deviceId: string, param: string, bipolarOffset: number) => void
+    ) => {
+      for (const dev of devices) {
+        if (!dev.enabled || !dev.modulators || dev.modulators.length === 0) continue;
+        // Accumulate modulation offsets per parameter on this device
+        const totals = new Map<string, number>();
+
+        for (const mod of dev.modulators) {
+          if (!mod.enabled) continue;
+          let bipolar = 0;
+
+          if (mod.type === 'lfo') {
+            const ph = (tSec * Math.max(0.05, mod.rateHz)) % 1;
+            const wf = mod.waveform || 'sine';
+            if (wf === 'sine') bipolar = Math.sin(ph * Math.PI * 2);
+            else if (wf === 'triangle') bipolar = 1 - 4 * Math.abs(ph - 0.5);
+            else if (wf === 'saw') bipolar = ph * 2 - 1;
+            else bipolar = ph < 0.5 ? 1 : -1;
+          } else if (mod.type === 'random') {
+            const step = Math.floor(tSec * Math.max(0.1, mod.rateHz));
+            let cached = this.randomModCache.get(mod.id);
+            if (!cached || cached.lastStep !== step) {
+              cached = { lastStep: step, value: Math.random() * 2 - 1 };
+              this.randomModCache.set(mod.id, cached);
+            }
+            bipolar = cached.value;
+          } else if (mod.type === 'audioSidechain' && mod.sourceTrackId) {
+            const [l, r] = this.getTrackMeter(mod.sourceTrackId);
+            const env = Math.min(1, Math.max(l, r) * 1.45);
+            bipolar = env; // 0..1 envelope -> negative depth ducks!
+          } else if (mod.type === 'steps' && mod.steps && mod.steps.length > 0) {
+            const stepIdx = Math.floor(beat * 4) % mod.steps.length;
+            bipolar = (mod.steps[Math.max(0, stepIdx)] ?? 0.5) * 2 - 1;
+          } else if (mod.type === 'macro') {
+            bipolar = (mod.macroValue ?? 0.5) * 2 - 1;
+          }
+
+          const prev = totals.get(mod.targetParam) ?? 0;
+          totals.set(mod.targetParam, Math.max(-1, Math.min(1, prev + bipolar * mod.amount)));
+        }
+
+        totals.forEach((offset, param) => {
+          dispatch(dev.id, param, offset);
+        });
+      }
+    };
+
+    for (const track of this.tracksSnapshot) {
+      const ch = this.channels.get(track.id);
+      if (!ch) continue;
+
+      // Apply Ableton/Bitwig Track 8-Macro Perform Rack mappings
+      if (track.macroRack?.enabled && track.macroRack.mappings.length > 0) {
+        for (const map of track.macroRack.mappings) {
+          const val = track.macroRack.values[map.macroIndex] ?? 0.5;
+          const offset = (val * 2 - 1) * map.amount;
+          if (ch.instrumentDeviceId === map.deviceId) {
+            ch.polySynth?.applyModulation(map.param === 'cutoff' ? 'filterCutoff' : map.param, offset);
+            ch.fmSynth?.applyModulation(map.param, offset);
+            ch.simpler?.applyModulation(map.param, offset);
+            ch.gridSynth?.applyModulation(map.param, offset);
+            ch.wavetableSynth?.applyModulation(map.param, offset);
+          } else {
+            const fx = ch.fxNodes.find((n) => n.deviceId === map.deviceId);
+            fx?.applyModulation?.(map.param, offset);
+          }
+        }
+      }
+
+      evalDeviceModulators(track.devices, (deviceId, param, offset) => {
+        if (ch.instrumentDeviceId === deviceId) {
+          ch.polySynth?.applyModulation(param === 'cutoff' ? 'filterCutoff' : param, offset);
+          ch.fmSynth?.applyModulation(param, offset);
+          ch.simpler?.applyModulation(param, offset);
+          ch.gridSynth?.applyModulation(param, offset);
+          ch.wavetableSynth?.applyModulation(param, offset);
+        } else {
+          const fx = ch.fxNodes.find((n) => n.deviceId === deviceId);
+          fx?.applyModulation?.(param, offset);
+        }
+      });
+    }
+
+    if (this.masterTrackSnapshot) {
+      evalDeviceModulators(this.masterTrackSnapshot.devices, (deviceId, param, offset) => {
+        const fx = this.masterFxNodes.find((n) => n.deviceId === deviceId);
+        fx?.applyModulation?.(param, offset);
+      });
+    }
   }
 
   // ==================== LIVE AUDIO RECORDING ====================
@@ -916,7 +1453,85 @@ export class AudioEngine {
     });
   }
 
+  private applyAutomationAtBeat(beat: number, now: number) {
+    // Master Tempo Automation (60..200 BPM live curve!)
+    if (
+      this.masterTrackSnapshot?.tempoAutomationEnabled &&
+      this.masterTrackSnapshot.tempoAutomation &&
+      this.masterTrackSnapshot.tempoAutomation.length > 0
+    ) {
+      const norm = evaluateAutomationPoints(this.masterTrackSnapshot.tempoAutomation, beat);
+      if (norm !== null) {
+        this.bpm = Math.max(60, Math.min(200, Math.round((60 + norm * 140) * 10) / 10));
+      }
+    }
+
+    const anySolo = this.tracksSnapshot.some((t) => t.solo);
+    const returnTracks = this.tracksSnapshot.filter((t) => t.type === 'return');
+    const retAId = returnTracks[0]?.id;
+    const retBId = returnTracks[1]?.id;
+
+    for (const track of this.tracksSnapshot) {
+      if (!track.automationLanes || track.automationLanes.length === 0) continue;
+      const ch = this.channels.get(track.id);
+      if (!ch) continue;
+
+      const parentSubmix = track.parentSubmixId
+        ? this.tracksSnapshot.find((t) => t.id === track.parentSubmixId)
+        : undefined;
+      const audible =
+        track.type === 'return'
+          ? !track.muted
+          : track.type === 'submix'
+            ? anySolo
+              ? (track.solo || this.tracksSnapshot.some((t) => t.parentSubmixId === track.id && t.solo)) &&
+                !track.muted
+              : !track.muted
+            : anySolo
+              ? track.solo || (Boolean(parentSubmix?.solo) && !track.muted)
+              : !track.muted;
+
+      for (const lane of track.automationLanes) {
+        const val = evaluateLane(lane, beat);
+        if (val === null) continue;
+
+        if (lane.target === 'volume') {
+          ch.trackGain.gain.setTargetAtTime(audible ? val * 1.5 : 0, now, 0.02);
+        } else if (lane.target === 'pan') {
+          ch.panner.pan.setTargetAtTime(val * 2 - 1, now, 0.02);
+        } else if (lane.target === 'sendA' && retAId) {
+          const sg = ch.sendGains.get(retAId);
+          sg?.gain.setTargetAtTime(val, now, 0.02);
+        } else if (lane.target === 'sendB' && retBId) {
+          const sg = ch.sendGains.get(retBId);
+          sg?.gain.setTargetAtTime(val, now, 0.02);
+        } else if (lane.target === 'device:cutoff') {
+          const bipolar = val * 2 - 1;
+          if (ch.polySynth) ch.polySynth.applyModulation('filterCutoff', bipolar);
+          const filterNode = ch.fxNodes.find((n) => n.type === 'filter');
+          filterNode?.applyModulation?.('cutoff', bipolar);
+        } else if (lane.target === 'device:mix') {
+          const bipolar = val * 2 - 1;
+          const fxNode = ch.fxNodes.find((n) => n.type === 'delay' || n.type === 'reverb' || n.type === 'filter');
+          fxNode?.applyModulation?.('mix', bipolar);
+        }
+      }
+    }
+  }
+
   // ==================== TELEMETRY & METERING ====================
+
+  getMasterSpectrum(target: Uint8Array<ArrayBuffer>): boolean {
+    if (!this.masterSpectrumAnalyser) return false;
+    this.masterSpectrumAnalyser.getByteFrequencyData(target);
+    return true;
+  }
+
+  getMasterWaveform(target: Float32Array<ArrayBuffer>): boolean {
+    if (!this.masterSpectrumAnalyser) return false;
+    this.masterSpectrumAnalyser.getFloatTimeDomainData(target);
+    return true;
+  }
 
   private getAnalyserPeak(analyser: AnalyserNode | null): number {
     if (!analyser) return 0;

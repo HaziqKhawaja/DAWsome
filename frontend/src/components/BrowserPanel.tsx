@@ -12,10 +12,11 @@ import {
 } from 'lucide-react';
 import { useDawStore } from '../state/useDawStore';
 import { DeviceType } from '../types/daw';
+import { isInstrumentType, isMidiFxType } from '../utils/midiFxUtils';
 
 type BrowserSection = 'devices' | 'vst' | 'samples';
 
-export const BrowserPanel: React.FC = () => {
+export const BrowserPanel: React.FC<{ width?: number }> = ({ width = 238 }) => {
   const {
     browserOpen,
     selectedTrackId,
@@ -25,6 +26,7 @@ export const BrowserPanel: React.FC = () => {
     refreshBackendStatus,
     importAudioFileToTrack,
     addStarterSampleToTrack,
+    loadGenreTemplate,
     notify,
   } = useDawStore();
 
@@ -39,8 +41,8 @@ export const BrowserPanel: React.FC = () => {
 
   const handleAddDevice = (type: DeviceType) => {
     if (isMasterSelected) {
-      if (type === 'polysynth' || type === 'drumrack') {
-        notify('Instruments cannot be added to the Master Track — only Audio FX & VSTs.', 'error');
+      if (isInstrumentType(type) || isMidiFxType(type)) {
+        notify('Instruments & MIDI FX cannot be added to the Master Track — only Audio FX & VSTs.', 'error');
         return;
       }
       addDeviceToTrack('trk_master', type);
@@ -51,8 +53,13 @@ export const BrowserPanel: React.FC = () => {
       notify('Select a track first to add a device.', 'error');
       return;
     }
-    if ((type === 'polysynth' || type === 'drumrack') && selectedTrack.type !== 'midi') {
-      notify('Instruments can only be added to MIDI tracks.', 'error');
+    if ((isInstrumentType(type) || isMidiFxType(type)) && selectedTrack.type !== 'midi') {
+      notify(
+        selectedTrack.type === 'submix' || selectedTrack.type === 'return'
+          ? 'Instruments & MIDI FX cannot be added to a Bus/Return — add Audio FX, OTT, LFO Tool, Gross Beat, or VSTs.'
+          : 'Instruments & MIDI FX can only be added to MIDI tracks.',
+        'error'
+      );
       return;
     }
     addDeviceToTrack(selectedTrack.id, type);
@@ -62,8 +69,18 @@ export const BrowserPanel: React.FC = () => {
   const q = search.trim().toLowerCase();
 
   const instruments: Array<{ type: DeviceType; name: string; desc: string; badge: string }> = [
+    { type: 'wavetable', name: 'Wavetable Synth', desc: '6 Morphing Banks + 5-Voice Unison + Sub', badge: 'WAVE' },
     { type: 'polysynth', name: 'Neon PolySynth', desc: 'Dual Osc + Sub + Resonant Filter', badge: 'SYNTH' },
+    { type: 'gridsynth', name: 'Mini-Grid Modular', desc: 'Bitwig Patchable Modular Synth + Cables', badge: 'GRID' },
+    { type: 'fmsynth', name: 'Operator FM', desc: '2-Op FM Synth (Ableton Operator / Sytrus)', badge: 'FM' },
+    { type: 'simpler', name: 'Simpler Sampler', desc: 'Chromatic Audio Sampler + Slice to Drums', badge: 'SAMPLE' },
     { type: 'drumrack', name: 'Drum Rack 16', desc: '16-Pad Synth Kit & Sample Slots', badge: 'DRUMS' },
+  ];
+
+  const midiFxList: Array<{ type: DeviceType; name: string; desc: string; badge: string }> = [
+    { type: 'arpeggiator', name: 'Arpeggiator', desc: 'Up/Down/Random Synced Note Arp', badge: 'MIDI' },
+    { type: 'chord', name: 'Chord Maker', desc: '1-Finger Major/Minor/7th/Sus4 Chords', badge: 'MIDI' },
+    { type: 'scale', name: 'Scale Lock', desc: 'Snap All Incoming Notes Into Key', badge: 'MIDI' },
   ];
 
   const fxList: Array<{ type: DeviceType; name: string; desc: string; badge: string; highlight?: boolean }> = [
@@ -81,6 +98,26 @@ export const BrowserPanel: React.FC = () => {
       badge: 'WORKLET',
       highlight: true,
     },
+    {
+      type: 'ott',
+      name: 'OTT Multiband',
+      desc: '3-Band Upward/Downward Dynamics (Ableton/FL)',
+      badge: 'MULTI',
+      highlight: true,
+    },
+    {
+      type: 'eq8',
+      name: 'EQ Eight (FFT)',
+      desc: '8-Band Draggable Parametric EQ + Live FFT',
+      badge: 'EQ8',
+      highlight: true,
+    },
+    { type: 'limiter', name: 'Brickwall Limiter', desc: 'Mastering Ceiling, Drive & Fast Release', badge: 'LIMIT' },
+    { type: 'saturator', name: 'Saturator', desc: 'Analog, Soft, Hard, Fold & Bitcrush Drive', badge: 'DRIVE' },
+    { type: 'chorus', name: 'Chorus-Ensemble', desc: 'Stereo Classic / Ensemble / Flanger Mod', badge: 'MOD' },
+    { type: 'phaser', name: 'Phaser-6 Stage', desc: '6-Stage Allpass Sweep + Feedback', badge: 'MOD' },
+    { type: 'autopan', name: 'Auto Pan / Tremolo', desc: 'Synced Stereo L/R Phase Panning & Tremolo', badge: 'PAN' },
+    { type: 'utility', name: 'Utility Stereo', desc: 'Gain, M/S Width (0–200%), Bass Mono & Ø', badge: 'TOOL' },
     { type: 'eq3', name: 'EQ Three', desc: '3-Band Shelf & Peaking EQ', badge: 'EQ' },
     { type: 'filter', name: 'Auto Filter', desc: 'Multimode Resonant Filter + Drive', badge: 'FILTER' },
     { type: 'delay', name: 'Ping-Pong Delay', desc: 'Tempo-Synced Stereo Feedback Delay', badge: 'TIME' },
@@ -89,11 +126,15 @@ export const BrowserPanel: React.FC = () => {
   ];
 
   return (
-    <aside className="w-[238px] bg-[#0e1421] border-r border-slate-800/90 flex flex-col shrink-0 select-none">
+    <aside
+      style={{ width }}
+      className="bg-[#0e1421] border-r border-slate-800/90 flex flex-col shrink-0 select-none overflow-hidden"
+    >
       {/* Tabs */}
       <div className="grid grid-cols-3 border-b border-slate-800 text-[11px] font-semibold">
         <button
           onClick={() => setSection('devices')}
+          title="Browse built-in Instruments, MIDI FX & Audio FX to add to the selected track"
           className={`py-2 flex items-center justify-center gap-1 border-b-2 transition-colors ${
             section === 'devices'
               ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5'
@@ -104,6 +145,7 @@ export const BrowserPanel: React.FC = () => {
         </button>
         <button
           onClick={() => setSection('vst')}
+          title="Browse installed macOS VST3 & Audio Unit plugins (processed via local Python backend)"
           className={`py-2 flex items-center justify-center gap-1 border-b-2 transition-colors ${
             section === 'vst'
               ? 'border-amber-400 text-amber-300 bg-amber-500/5'
@@ -114,6 +156,7 @@ export const BrowserPanel: React.FC = () => {
         </button>
         <button
           onClick={() => setSection('samples')}
+          title="Import audio files, drop starter loops, or load genre studio project templates"
           className={`py-2 flex items-center justify-center gap-1 border-b-2 transition-colors ${
             section === 'samples'
               ? 'border-emerald-400 text-emerald-300 bg-emerald-500/5'
@@ -156,6 +199,33 @@ export const BrowserPanel: React.FC = () => {
                           {item.name}
                         </span>
                         <span className="text-[8px] font-mono px-1 py-0.2 rounded bg-violet-500/20 text-violet-300">
+                          {item.badge}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-0.5">{item.desc}</p>
+                    </button>
+                  ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 px-1 mb-1.5 flex items-center gap-1">
+                <Sparkles className="w-3 h-3" /> MIDI Effects
+              </div>
+              <div className="flex flex-col gap-1">
+                {midiFxList
+                  .filter((i) => !q || i.name.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q))
+                  .map((item) => (
+                    <button
+                      key={item.type}
+                      onClick={() => handleAddDevice(item.type)}
+                      className="text-left p-2 rounded-md bg-[#131b2c] hover:bg-[#1a253d] border border-indigo-500/30 hover:border-indigo-400/60 transition-all group"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-100 group-hover:text-indigo-200">
+                          {item.name}
+                        </span>
+                        <span className="text-[8px] font-mono px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300">
                           {item.badge}
                         </span>
                       </div>
@@ -265,6 +335,7 @@ export const BrowserPanel: React.FC = () => {
           <div className="flex flex-col gap-2">
             <button
               onClick={() => fileInputRef.current?.click()}
+              title="Import a local WAV, MP3, or FLAC audio file onto an Audio Track"
               className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-md bg-emerald-500/15 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/25 text-xs font-semibold"
             >
               <FolderUp className="w-3.5 h-3.5" /> Import WAV / MP3 / FLAC
@@ -311,6 +382,28 @@ export const BrowserPanel: React.FC = () => {
               >
                 <div className="text-xs font-semibold text-slate-100">{item.name}</div>
                 <div className="text-[10px] text-slate-400 mt-0.5">{item.sub}</div>
+              </button>
+            ))}
+
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400 px-1 mt-3 flex items-center gap-1">
+              <Sparkles className="w-3 h-3" /> Studio Project Templates
+            </div>
+            {(
+              [
+                { id: 'synthwave', name: 'Neon Synthwave (124 BPM)', sub: 'Drums + Cyber Chords + Arp + Returns' },
+                { id: 'trap', name: 'Trap 808 Beat (140 BPM)', sub: 'Ratchet Hats + FM 808 + Gross Beat' },
+                { id: 'house', name: 'House 4-on-Floor (126 BPM)', sub: 'Swung 909 Kit + Wavetable Bass + Chorus' },
+                { id: 'ambient', name: 'Ambient Pad Lab (88 BPM)', sub: 'Mini-Grid Modular + Reverb + Chance Beats' },
+                { id: 'blank', name: 'Blank Studio (120 BPM)', sub: 'Clean Wavetable MIDI + Audio Track' },
+              ] as const
+            ).map((tpl) => (
+              <button
+                key={tpl.id}
+                onClick={() => loadGenreTemplate(tpl.id)}
+                className="text-left p-2 rounded-md bg-[#141a2b] hover:bg-[#1e2640] border border-amber-500/25 hover:border-amber-400/60"
+              >
+                <div className="text-xs font-semibold text-amber-100">{tpl.name}</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">{tpl.sub}</div>
               </button>
             ))}
 

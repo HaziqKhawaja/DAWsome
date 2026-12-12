@@ -56,13 +56,17 @@ class MidiManager {
   private handleMidiMessage(data: Uint8Array) {
     if (!data || data.length < 2) return;
     const status = data[0] & 0xf0;
-    const note = data[1];
-    const vel = data.length > 2 ? data[2] / 127 : 0.85;
+    const channel = data[0] & 0x0f;
+    const d1 = data[1];
+    const d2 = data.length > 2 ? data[2] / 127 : 0.85;
 
-    if (status === 0x90 && vel > 0) {
-      this.triggerNoteOn(note, vel);
-    } else if (status === 0x80 || (status === 0x90 && vel === 0)) {
-      this.triggerNoteOff(note);
+    if (status === 0x90 && d2 > 0) {
+      this.triggerNoteOn(d1, d2);
+    } else if (status === 0x80 || (status === 0x90 && d2 === 0)) {
+      this.triggerNoteOff(d1);
+    } else if (status === 0xb0) {
+      // Hardware MIDI CC Learn & Live Control Change dispatch!
+      useDawStore.getState().handleIncomingMidiCC(d1, d2, channel);
     }
   }
 

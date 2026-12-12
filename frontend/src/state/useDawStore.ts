@@ -17,24 +17,34 @@ import {
   renderTrackRangeOffline,
 } from '../audio/OfflineRenderer';
 import {
+  ArrangementMarker,
   AudioAsset,
   AudioClip,
+  AutomationLane,
+  AutomationTarget,
   BackendJob,
   BottomDockTab,
   Clip,
   Device,
   DeviceType,
   GrossBeatDevice,
+  LaunchQuantize,
   LFOToolDevice,
+  MacroMapping,
   MasterTrack,
+  MidiCCMapping,
   MidiClip,
   MidiNote,
   ProjectSnapshot,
+  SessionScene,
   SnapGrid,
+  TakeLane,
   Track,
+  TrackMacroRack,
   TrackType,
   VST3Device,
   VSTPluginDescriptor,
+  WorkspaceView,
 } from '../types/daw';
 import {
   arrayBufferToBase64,
@@ -43,6 +53,7 @@ import {
   generateStarterAudioBuffer,
 } from '../utils/audioUtils';
 import { createDevice, TRACK_COLORS, uid } from '../utils/dawDefaults';
+import { isInstrumentType, isMidiFxType } from '../utils/midiFxUtils';
 
 function cloneTracks(tracks: Track[]): Track[] {
   return JSON.parse(JSON.stringify(tracks));
@@ -142,6 +153,42 @@ function buildStarterTracks(): Track[] {
       frozen: false,
       height: 86,
       devices: [createDevice('drumrack'), createDevice('compressor')],
+      sessionSlots: [
+        {
+          id: 'sclip_drums_0',
+          trackId: drumTrackId,
+          type: 'midi',
+          name: 'Kick + Hats Intro',
+          startBeat: 0,
+          durationBeats: 4,
+          color: '#f43f5e',
+          notes: drumNotes.filter((n) => n.startBeat < 4 && (n.pitch === 36 || n.pitch === 42)).map((n) => ({ ...n, id: uid('sn') })),
+        },
+        {
+          id: 'sclip_drums_1',
+          trackId: drumTrackId,
+          type: 'midi',
+          name: 'Electro Groove',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#f43f5e',
+          notes: drumNotes.map((n) => ({ ...n, id: uid('sn') })),
+        },
+        null,
+        {
+          id: 'sclip_drums_3',
+          trackId: drumTrackId,
+          type: 'midi',
+          name: 'Peak Ratchet Beat',
+          startBeat: 0,
+          durationBeats: 4,
+          color: '#fb7185',
+          notes: [
+            ...drumNotes.filter((n) => n.startBeat < 4).map((n) => ({ ...n, id: uid('sn') })),
+            { id: uid('sn'), pitch: 42, startBeat: 3.5, durationBeats: 0.5, velocity: 0.9, repeats: 4 },
+          ],
+        },
+      ],
       clips: [
         {
           id: 'clip_drums_1',
@@ -176,8 +223,51 @@ function buildStarterTracks(): Track[] {
       solo: false,
       armed: true,
       frozen: false,
+      sends: { ret_a: 0.24, ret_b: 0.1 },
       height: 86,
       devices: [polyChords, lfoSidechain, createDevice('reverb')],
+      sessionSlots: [
+        {
+          id: 'sclip_chords_0',
+          trackId: chordTrackId,
+          type: 'midi',
+          name: 'Am7 Swell',
+          startBeat: 0,
+          durationBeats: 4,
+          color: '#22d3ee',
+          notes: chordNotes.filter((n) => n.startBeat < 4).map((n) => ({ ...n, id: uid('sn') })),
+        },
+        {
+          id: 'sclip_chords_1',
+          trackId: chordTrackId,
+          type: 'midi',
+          name: 'Full Progression',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#22d3ee',
+          notes: chordNotes.map((n) => ({ ...n, id: uid('sn') })),
+        },
+        {
+          id: 'sclip_chords_2',
+          trackId: chordTrackId,
+          type: 'midi',
+          name: 'Warm Pad Hold',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#38bdf8',
+          notes: [57, 60, 64, 67].map((p) => ({ id: uid('sn'), pitch: p, startBeat: 0, durationBeats: 8, velocity: 0.72 })),
+        },
+        {
+          id: 'sclip_chords_3',
+          trackId: chordTrackId,
+          type: 'midi',
+          name: 'Peak Stabs',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#06b6d4',
+          notes: chordNotes.map((n) => ({ ...n, id: uid('sn'), durationBeats: 0.75, velocity: 0.92 })),
+        },
+      ],
       clips: [
         {
           id: 'clip_chords_1',
@@ -212,8 +302,42 @@ function buildStarterTracks(): Track[] {
       solo: false,
       armed: false,
       frozen: false,
+      sends: { ret_a: 0.16, ret_b: 0.28 },
       height: 86,
       devices: [polyLead, grossBeat, createDevice('delay')],
+      sessionSlots: [
+        null,
+        {
+          id: 'sclip_lead_1',
+          trackId: leadTrackId,
+          type: 'midi',
+          name: 'Synth Arp A',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#a855f7',
+          notes: leadNotes.map((n) => ({ ...n, id: uid('sn') })),
+        },
+        {
+          id: 'sclip_lead_2',
+          trackId: leadTrackId,
+          type: 'midi',
+          name: 'Sparse Echoes',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#c084fc',
+          notes: leadNotes.filter((_, idx) => idx % 3 === 0).map((n) => ({ ...n, id: uid('sn'), durationBeats: 1.0 })),
+        },
+        {
+          id: 'sclip_lead_3',
+          trackId: leadTrackId,
+          type: 'midi',
+          name: 'High Octave Arp',
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#e879f9',
+          notes: leadNotes.map((n) => ({ ...n, id: uid('sn'), pitch: n.pitch + 12 })),
+        },
+      ],
       clips: [
         {
           id: 'clip_lead_1',
@@ -252,6 +376,61 @@ function buildStarterTracks(): Track[] {
       devices: [createDevice('eq3'), createDevice('grossbeat')],
       clips: [],
     },
+    {
+      id: 'ret_a',
+      name: 'A-Reverb',
+      type: 'return',
+      returnLabel: 'A',
+      color: '#34d399',
+      volume: 0.85,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      frozen: false,
+      height: 54,
+      devices: [
+        (() => {
+          const rv = createDevice('reverb');
+          if (rv.type === 'reverb') {
+            rv.params.decay = 3.6;
+            rv.params.mix = 1.0;
+            rv.params.damping = 6400;
+          }
+          return rv;
+        })(),
+        createDevice('eq3'),
+      ],
+      clips: [],
+    },
+    {
+      id: 'ret_b',
+      name: 'B-Delay',
+      type: 'return',
+      returnLabel: 'B',
+      color: '#f59e0b',
+      volume: 0.85,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      frozen: false,
+      height: 54,
+      devices: [
+        (() => {
+          const dl = createDevice('delay');
+          if (dl.type === 'delay') {
+            dl.params.sync = true;
+            dl.params.syncRate = '1/8';
+            dl.params.feedback = 0.48;
+            dl.params.pingPong = true;
+            dl.params.mix = 1.0;
+          }
+          return dl;
+        })(),
+      ],
+      clips: [],
+    },
   ];
 }
 
@@ -277,6 +456,7 @@ interface DawState {
   // Project
   projectName: string;
   bpm: number;
+  swingAmount: number; // 0..100%
   timeSignature: [number, number];
   isPlaying: boolean;
   isRecording: boolean;
@@ -288,9 +468,18 @@ interface DawState {
   masterTrack: MasterTrack;
 
   // Arrangement & UI
+  workspaceView: WorkspaceView;
+  automationMode: boolean;
+  scenes: SessionScene[];
+  markers: ArrangementMarker[];
+  launchQuantize: LaunchQuantize;
+  midiLearnMode: boolean;
+  midiLearnTarget: Omit<MidiCCMapping, 'id' | 'cc' | 'channel'> | null;
+  midiMappings: MidiCCMapping[];
   tracks: Track[];
   assets: Record<string, AudioAsset>;
   selectedTrackId: string | null;
+  selectedTrackIds: string[];
   selectedClipId: string | null;
   bottomTab: BottomDockTab;
   snapGrid: SnapGrid;
@@ -324,6 +513,10 @@ interface DawState {
   // Transport
   setProjectName: (name: string) => void;
   setBpm: (bpm: number) => void;
+  setSwingAmount: (swing: number) => void;
+  tapTempo: () => void;
+  setWorkspaceView: (view: WorkspaceView) => void;
+  toggleAutomationMode: () => void;
   setMasterVolume: (vol: number) => void;
   updateMasterTrack: (patch: Partial<MasterTrack>) => void;
   togglePlay: () => Promise<void>;
@@ -344,13 +537,61 @@ interface DawState {
   setMidiInputs: (names: string[]) => void;
 
   // Selection
-  selectTrack: (trackId: string) => void;
+  selectTrack: (trackId: string, opts?: { multi?: boolean }) => void;
   selectClip: (trackId: string, clipId: string, openClipTab?: boolean) => void;
 
-  // Tracks
+  // Arrangement Cue Markers & Comping Take Lanes
+  addMarker: (beat: number, name?: string) => void;
+  renameMarker: (markerId: string, name: string) => void;
+  deleteMarker: (markerId: string) => void;
+  toggleTakeLanes: (trackId: string) => void;
+  addTakeLaneFromCurrent: (trackId: string, name?: string) => void;
+  promoteTakeClipToMain: (trackId: string, takeLaneId: string, clipId: string) => void;
+  deleteTakeLane: (trackId: string, takeLaneId: string) => void;
+
+  // Track 8-Macro Perform Rack & MIDI CC Learn & Tempo Automation & Templates
+  toggleTrackMacroRack: (trackId: string) => void;
+  setTrackMacroValue: (trackId: string, macroIdx: number, value: number) => void;
+  addTrackMacroMapping: (trackId: string, mapping: Omit<MacroMapping, 'id'>) => void;
+  removeTrackMacroMapping: (trackId: string, mappingId: string) => void;
+  randomizeTrackMacros: (trackId: string) => void;
+  toggleMidiLearnMode: () => void;
+  armMidiLearnTarget: (target: Omit<MidiCCMapping, 'id' | 'cc' | 'channel'> | null) => void;
+  bindMidiCC: (cc: number, channel: number) => boolean;
+  handleIncomingMidiCC: (cc: number, value01: number, channel?: number) => void;
+  removeMidiMapping: (mappingId: string) => void;
+  upsertTempoAutomationPoint: (beat: number, bpmVal: number, pointId?: string) => void;
+  deleteTempoAutomationPoint: (pointId: string) => void;
+  toggleTempoAutomation: () => void;
+  loadGenreTemplate: (template: 'synthwave' | 'trap' | 'house' | 'ambient' | 'blank') => void;
+
+  // Session View Clip Launcher
+  setLaunchQuantize: (q: LaunchQuantize) => void;
+  launchSessionSlot: (trackId: string, sceneIdx: number) => Promise<void>;
+  launchScene: (sceneIdx: number) => Promise<void>;
+  stopSessionTrack: (trackId: string) => void;
+  backToArrangement: () => void;
+  addScene: (name?: string) => void;
+  deleteScene: (sceneIdx: number) => void;
+  createSessionClip: (trackId: string, sceneIdx: number) => void;
+  deleteSessionSlot: (trackId: string, sceneIdx: number) => void;
+  captureSceneToArrangement: (sceneIdx: number) => void;
+
+  // Tracks, Submixes, Returns & Automation
   addTrack: (type: TrackType, name?: string) => string;
+  addReturnTrack: (name?: string) => string;
   deleteTrack: (trackId: string) => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
+  setTrackSend: (trackId: string, returnTrackId: string, amount: number) => void;
+  setTrackAutomationTarget: (trackId: string, target: AutomationTarget) => void;
+  upsertAutomationPoint: (trackId: string, target: AutomationTarget, beat: number, value: number, pointId?: string) => void;
+  deleteAutomationPoint: (trackId: string, target: AutomationTarget, pointId: string) => void;
+  clearAutomationLane: (trackId: string, target: AutomationTarget) => void;
+  toggleAutomationLaneEnabled: (trackId: string, target: AutomationTarget) => void;
+  createSubmixFromTracks: (trackIds: string[], name?: string) => string;
+  assignTrackToSubmix: (trackId: string, submixId: string | null) => void;
+  unpackSubmix: (submixId: string) => void;
+  toggleSubmixCollapsed: (submixId: string) => void;
 
   // Clips
   addMidiClip: (trackId: string, startBeat: number, durationBeats?: number) => string;
@@ -376,7 +617,8 @@ interface DawState {
   updateDevice: (trackId: string, deviceId: string, patch: Partial<Device>) => void;
   updateDeviceParams: (trackId: string, deviceId: string, paramsPatch: Record<string, any>) => void;
 
-  // Standout Features: Render Clips, Stems, Audio-to-MIDI, VST Render
+  // Standout Features: Render Clips, Stems, Audio-to-MIDI, VST Render, Slice to Drum Rack
+  sliceAssetToDrumRack: (audioAssetId: string, slices?: number) => Promise<void>;
   freezeTrack: (trackId: string) => Promise<void>;
   unfreezeTrack: (trackId: string) => void;
   flattenTrack: (trackId: string) => Promise<void>;
@@ -396,6 +638,7 @@ function getSnapshot(s: DawState): ProjectSnapshot {
   return {
     name: s.projectName,
     bpm: s.bpm,
+    swingAmount: s.swingAmount,
     timeSignature: [...s.timeSignature] as [number, number],
     loopEnabled: s.loopEnabled,
     loopStartBeat: s.loopStartBeat,
@@ -409,6 +652,7 @@ function getSnapshot(s: DawState): ProjectSnapshot {
 function syncEngineFromState(s: DawState) {
   audioEngine.setTransportConfig({
     bpm: s.bpm,
+    swingAmount: s.swingAmount,
     loopEnabled: s.loopEnabled,
     loopStartBeat: s.loopStartBeat,
     loopEndBeat: s.loopEndBeat,
@@ -419,12 +663,15 @@ function syncEngineFromState(s: DawState) {
   audioEngine.syncTracks(s.tracks);
 }
 
+const tapTempoTimestamps: number[] = [];
+
 const initialTracks = buildStarterTracks();
 const initialMasterTrack = buildDefaultMasterTrack();
 
 export const useDawStore = create<DawState>((set, get) => ({
   projectName: 'Neon Session 01',
   bpm: 124,
+  swingAmount: 0,
   timeSignature: [4, 4],
   isPlaying: false,
   isRecording: false,
@@ -435,9 +682,27 @@ export const useDawStore = create<DawState>((set, get) => ({
   masterVolume: initialMasterTrack.volume,
   masterTrack: initialMasterTrack,
 
+  workspaceView: 'arrangement',
+  automationMode: false,
+  scenes: [
+    { id: 'scn_0', name: '1 • Intro', color: '#22d3ee' },
+    { id: 'scn_1', name: '2 • Main Groove', color: '#a855f7' },
+    { id: 'scn_2', name: '3 • Breakdown', color: '#38bdf8' },
+    { id: 'scn_3', name: '4 • Peak Drop', color: '#f43f5e' },
+  ],
+  markers: [
+    { id: 'mkr_0', beat: 0, name: 'Intro', color: '#22d3ee' },
+    { id: 'mkr_1', beat: 8, name: 'Groove A', color: '#a855f7' },
+    { id: 'mkr_2', beat: 16, name: 'Drop / Chorus', color: '#f43f5e' },
+  ],
+  launchQuantize: '1bar',
+  midiLearnMode: false,
+  midiLearnTarget: null,
+  midiMappings: [],
   tracks: initialTracks,
   assets: {},
   selectedTrackId: initialTracks[1].id,
+  selectedTrackIds: [initialTracks[1].id],
   selectedClipId: initialTracks[1].clips[0].id,
   bottomTab: 'devices',
   snapGrid: '1/16',
@@ -583,6 +848,739 @@ export const useDawStore = create<DawState>((set, get) => ({
     const clamped = Math.max(40, Math.min(240, Math.round(bpm * 10) / 10));
     set({ bpm: clamped });
     syncEngineFromState(get());
+  },
+
+  setSwingAmount: (swing) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(swing)));
+    set({ swingAmount: clamped });
+    syncEngineFromState(get());
+  },
+
+  tapTempo: () => {
+    const now = performance.now();
+    if (
+      tapTempoTimestamps.length > 0 &&
+      now - tapTempoTimestamps[tapTempoTimestamps.length - 1] > 2400
+    ) {
+      tapTempoTimestamps.length = 0;
+    }
+    tapTempoTimestamps.push(now);
+    if (tapTempoTimestamps.length > 5) tapTempoTimestamps.shift();
+    if (tapTempoTimestamps.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < tapTempoTimestamps.length; i++) {
+        sum += tapTempoTimestamps[i] - tapTempoTimestamps[i - 1];
+      }
+      const avgMs = sum / (tapTempoTimestamps.length - 1);
+      const bpm = Math.max(40, Math.min(240, Math.round(60000 / avgMs)));
+      get().setBpm(bpm);
+    }
+  },
+
+  setWorkspaceView: (workspaceView) => set({ workspaceView }),
+
+  toggleAutomationMode: () => set((s) => ({ automationMode: !s.automationMode })),
+
+  // ==================== ARRANGEMENT MARKERS & COMPING TAKE LANES ====================
+
+  addMarker: (beat, name) => {
+    const snapped = Math.max(0, Math.round(beat * 4) / 4);
+    const colors = ['#22d3ee', '#a855f7', '#f43f5e', '#10b981', '#f59e0b'];
+    set((s) => ({
+      markers: [
+        ...s.markers,
+        {
+          id: uid('mkr'),
+          beat: snapped,
+          name: name || `Section ${s.markers.length + 1}`,
+          color: colors[s.markers.length % colors.length],
+        },
+      ].sort((a, b) => a.beat - b.beat),
+    }));
+  },
+
+  renameMarker: (markerId, name) => {
+    set((s) => ({
+      markers: s.markers.map((m) => (m.id === markerId ? { ...m, name } : m)),
+    }));
+  },
+
+  deleteMarker: (markerId) => {
+    set((s) => ({
+      markers: s.markers.filter((m) => m.id !== markerId),
+    }));
+  },
+
+  toggleTakeLanes: (trackId) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const hasLanes = (t.takeLanes?.length ?? 0) > 0;
+        const nextLanes: TakeLane[] = hasLanes
+          ? t.takeLanes!
+          : [
+              {
+                id: uid('take'),
+                name: 'Take 1 (Original)',
+                clips: JSON.parse(JSON.stringify(t.clips)).map((c: Clip) => ({ ...c, id: uid('tclip') })),
+              },
+            ];
+        return {
+          ...t,
+          takeLanes: nextLanes,
+          takeLanesExpanded: !t.takeLanesExpanded,
+        };
+      }),
+    }));
+  },
+
+  addTakeLaneFromCurrent: (trackId, name) => {
+    get().pushHistory();
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const existing = t.takeLanes || [];
+        const newTake: TakeLane = {
+          id: uid('take'),
+          name: name || `Take ${existing.length + 1}`,
+          clips: JSON.parse(JSON.stringify(t.clips)).map((c: Clip) => ({
+            ...c,
+            id: uid('tclip'),
+            notes: c.type === 'midi' ? c.notes.map((n) => ({ ...n, id: uid('tn') })) : undefined,
+          })),
+        };
+        return { ...t, takeLanes: [...existing, newTake], takeLanesExpanded: true };
+      }),
+    }));
+    get().notify('Snapshotted track clips into a new Comping Take Lane', 'success');
+  },
+
+  promoteTakeClipToMain: (trackId, takeLaneId, clipId) => {
+    const s = get();
+    const trk = s.tracks.find((t) => t.id === trackId);
+    const lane = trk?.takeLanes?.find((l) => l.id === takeLaneId);
+    const takeClip = lane?.clips.find((c) => c.id === clipId);
+    if (!trk || !takeClip) return;
+
+    get().pushHistory();
+    const promoted: Clip = JSON.parse(JSON.stringify(takeClip));
+    promoted.id = uid('clip');
+    if (promoted.type === 'midi') {
+      promoted.notes = promoted.notes.map((n) => ({ ...n, id: uid('n') }));
+    }
+    const pStart = promoted.startBeat;
+    const pEnd = pStart + promoted.durationBeats;
+
+    // Replace overlapping clips on main lane cleanly
+    const filteredMain = trk.clips.filter(
+      (c) => c.startBeat + c.durationBeats <= pStart + 0.01 || c.startBeat >= pEnd - 0.01
+    );
+    set((st) => ({
+      tracks: st.tracks.map((t) =>
+        t.id === trackId ? { ...t, clips: [...filteredMain, promoted] } : t
+      ),
+      selectedClipId: promoted.id,
+    }));
+    syncEngineFromState(get());
+    get().notify(`Comped "${promoted.name}" from ${lane?.name} into Main Lane!`, 'success');
+  },
+
+  deleteTakeLane: (trackId, takeLaneId) => {
+    get().pushHistory();
+    set((s) => ({
+      tracks: s.tracks.map((t) =>
+        t.id === trackId
+          ? { ...t, takeLanes: (t.takeLanes || []).filter((l) => l.id !== takeLaneId) }
+          : t
+      ),
+    }));
+  },
+
+  // ==================== TRACK 8-MACRO RACK & MIDI CC LEARN ====================
+
+  toggleTrackMacroRack: (trackId) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const defaultRack: TrackMacroRack = t.macroRack || {
+          enabled: false,
+          values: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+          labels: ['Cutoff', 'Resonance', 'Space', 'Drive', 'Motion', 'Tone', 'Width', 'Perform'],
+          mappings: [],
+        };
+        return {
+          ...t,
+          macroRack: { ...defaultRack, enabled: !defaultRack.enabled },
+        };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  setTrackMacroValue: (trackId, macroIdx, value) => {
+    const clamped = Math.max(0, Math.min(1, value));
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId || !t.macroRack) return t;
+        const values = [...t.macroRack.values];
+        values[macroIdx] = clamped;
+        return { ...t, macroRack: { ...t.macroRack, values } };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  addTrackMacroMapping: (trackId, mapping) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const rack: TrackMacroRack = t.macroRack || {
+          enabled: true,
+          values: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+          labels: ['Cutoff', 'Resonance', 'Space', 'Drive', 'Motion', 'Tone', 'Width', 'Perform'],
+          mappings: [],
+        };
+        return {
+          ...t,
+          macroRack: {
+            ...rack,
+            enabled: true,
+            mappings: [...rack.mappings, { ...mapping, id: uid('mac') }],
+          },
+        };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  removeTrackMacroMapping: (trackId, mappingId) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId || !t.macroRack) return t;
+        return {
+          ...t,
+          macroRack: {
+            ...t.macroRack,
+            mappings: t.macroRack.mappings.filter((m) => m.id !== mappingId),
+          },
+        };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  randomizeTrackMacros: (trackId) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId || !t.macroRack) return t;
+        return {
+          ...t,
+          macroRack: {
+            ...t.macroRack,
+            values: t.macroRack.values.map(() => Math.round(Math.random() * 100) / 100),
+          },
+        };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  toggleMidiLearnMode: () => {
+    set((s) => ({
+      midiLearnMode: !s.midiLearnMode,
+      midiLearnTarget: !s.midiLearnMode ? s.midiLearnTarget : null,
+    }));
+  },
+
+  armMidiLearnTarget: (target) => {
+    set({ midiLearnTarget: target });
+    if (target) {
+      get().notify(`MIDI Learn armed for "${target.label}" — twist any MIDI CC knob!`, 'info');
+    }
+  },
+
+  bindMidiCC: (cc, channel) => {
+    const s = get();
+    if (!s.midiLearnMode || !s.midiLearnTarget) return false;
+    const target = s.midiLearnTarget;
+    const mapping: MidiCCMapping = {
+      id: uid('cc'),
+      cc,
+      channel,
+      ...target,
+    };
+    set({
+      midiMappings: [
+        ...s.midiMappings.filter((m) => !(m.cc === cc && m.targetKind === target.targetKind && m.trackId === target.trackId)),
+        mapping,
+      ],
+      midiLearnTarget: null,
+    });
+    get().notify(`Mapped Hardware MIDI CC #${cc} → ${target.label}`, 'success');
+    return true;
+  },
+
+  handleIncomingMidiCC: (cc, value01, channel = -1) => {
+    const s = get();
+    if (s.midiLearnMode && s.midiLearnTarget) {
+      get().bindMidiCC(cc, channel);
+      return;
+    }
+    const matches = s.midiMappings.filter((m) => m.cc === cc);
+    for (const m of matches) {
+      if (m.targetKind === 'masterVolume') {
+        get().setMasterVolume(value01 * 1.4);
+      } else if (m.targetKind === 'trackVolume') {
+        get().updateTrack(m.trackId, { volume: value01 * 1.4 });
+      } else if (m.targetKind === 'trackPan') {
+        get().updateTrack(m.trackId, { pan: value01 * 2 - 1 });
+      } else if (m.targetKind === 'trackSendA') {
+        const retA = s.tracks.find((t) => t.type === 'return');
+        if (retA) get().setTrackSend(m.trackId, retA.id, value01);
+      } else if (m.targetKind === 'macro' && typeof m.macroIndex === 'number') {
+        get().setTrackMacroValue(m.trackId, m.macroIndex, value01);
+      }
+    }
+  },
+
+  removeMidiMapping: (mappingId) => {
+    set((s) => ({
+      midiMappings: s.midiMappings.filter((m) => m.id !== mappingId),
+    }));
+  },
+
+  // ==================== MASTER TEMPO AUTOMATION ====================
+
+  upsertTempoAutomationPoint: (beat, bpmVal, pointId) => {
+    const clampedBeat = Math.max(0, Math.min(128, Math.round(beat * 4) / 4));
+    const norm = Math.max(0, Math.min(1, (bpmVal - 60) / 140)); // 60..200 BPM
+    set((s) => {
+      const pts = [...(s.masterTrack.tempoAutomation || [])];
+      if (pointId) {
+        const idx = pts.findIndex((p) => p.id === pointId);
+        if (idx >= 0) pts[idx] = { ...pts[idx], beat: clampedBeat, value: norm };
+        else pts.push({ id: pointId, beat: clampedBeat, value: norm });
+      } else {
+        pts.push({ id: uid('tp'), beat: clampedBeat, value: norm });
+      }
+      pts.sort((a, b) => a.beat - b.beat);
+      return {
+        masterTrack: { ...s.masterTrack, tempoAutomationEnabled: true, tempoAutomation: pts },
+      };
+    });
+    syncEngineFromState(get());
+  },
+
+  deleteTempoAutomationPoint: (pointId) => {
+    set((s) => ({
+      masterTrack: {
+        ...s.masterTrack,
+        tempoAutomation: (s.masterTrack.tempoAutomation || []).filter((p) => p.id !== pointId),
+      },
+    }));
+    syncEngineFromState(get());
+  },
+
+  toggleTempoAutomation: () => {
+    set((s) => ({
+      masterTrack: {
+        ...s.masterTrack,
+        tempoAutomationEnabled: !s.masterTrack.tempoAutomationEnabled,
+      },
+    }));
+    syncEngineFromState(get());
+  },
+
+  // ==================== ONE-CLICK GENRE STARTER TEMPLATES ====================
+
+  loadGenreTemplate: (template) => {
+    get().pushHistory();
+    audioEngine.stop();
+    audioEngine.stopAllSessionClips();
+
+    if (template === 'synthwave') {
+      const tracks = buildStarterTracks();
+      set({
+        projectName: 'Neon Synthwave 124',
+        bpm: 124,
+        swingAmount: 0,
+        tracks,
+        selectedTrackId: tracks[1].id,
+        selectedTrackIds: [tracks[1].id],
+        selectedClipId: tracks[1].clips[0]?.id ?? null,
+        isPlaying: false,
+      });
+      syncEngineFromState(get());
+      get().notify('Loaded Neon Synthwave Template (124 BPM)', 'success');
+      return;
+    }
+
+    if (template === 'blank') {
+      const t1 = uid('trk');
+      const t2 = uid('trk');
+      const blankTracks: Track[] = [
+        {
+          id: t1,
+          name: 'MIDI 1 (Wavetable)',
+          type: 'midi',
+          color: '#22d3ee',
+          volume: 0.85,
+          pan: 0,
+          muted: false,
+          solo: false,
+          armed: true,
+          frozen: false,
+          height: 86,
+          devices: [createDevice('wavetable'), createDevice('eq8')],
+          clips: [],
+        },
+        {
+          id: t2,
+          name: 'Audio 1',
+          type: 'audio',
+          color: '#10b981',
+          volume: 0.85,
+          pan: 0,
+          muted: false,
+          solo: false,
+          armed: false,
+          frozen: false,
+          height: 86,
+          devices: [createDevice('eq8')],
+          clips: [],
+        },
+      ];
+      set({
+        projectName: 'Blank Studio',
+        bpm: 120,
+        swingAmount: 0,
+        tracks: blankTracks,
+        selectedTrackId: t1,
+        selectedTrackIds: [t1],
+        selectedClipId: null,
+        isPlaying: false,
+      });
+      syncEngineFromState(get());
+      get().notify('Loaded Blank Studio Template (120 BPM)', 'success');
+      return;
+    }
+
+    const bpm = template === 'trap' ? 140 : template === 'house' ? 126 : 88;
+    const swing = template === 'trap' ? 18 : template === 'house' ? 24 : 0;
+    const drumId = uid('trk');
+    const bassId = uid('trk');
+    const leadId = uid('trk');
+
+    const drumNotes: MidiNote[] = [];
+    if (template === 'trap') {
+      [0, 1.75, 2.5, 4, 6.25, 7.5].forEach((b) =>
+        drumNotes.push({ id: uid('n'), pitch: 36, startBeat: b, durationBeats: 0.4, velocity: 0.96 })
+      );
+      [2, 6].forEach((b) =>
+        drumNotes.push({ id: uid('n'), pitch: 38, startBeat: b, durationBeats: 0.25, velocity: 0.92 })
+      );
+      for (let i = 0; i < 16; i++) {
+        drumNotes.push({
+          id: uid('n'),
+          pitch: 42,
+          startBeat: i * 0.5,
+          durationBeats: 0.45,
+          velocity: i % 2 === 0 ? 0.78 : 0.56,
+          repeats: i === 7 || i === 15 ? 4 : i === 11 ? 3 : 1,
+        });
+      }
+    } else if (template === 'house') {
+      for (let b = 0; b < 8; b++) {
+        drumNotes.push({ id: uid('n'), pitch: 36, startBeat: b, durationBeats: 0.25, velocity: 0.95 });
+        drumNotes.push({ id: uid('n'), pitch: 46, startBeat: b + 0.5, durationBeats: 0.35, velocity: 0.72 });
+        if (b % 2 === 1) {
+          drumNotes.push({ id: uid('n'), pitch: 39, startBeat: b, durationBeats: 0.25, velocity: 0.88 });
+        }
+      }
+    } else {
+      [0, 4].forEach((b) =>
+        drumNotes.push({ id: uid('n'), pitch: 36, startBeat: b, durationBeats: 0.5, velocity: 0.65, chance: 0.8 })
+      );
+    }
+
+    const bassInst = createDevice(template === 'trap' ? 'fmsynth' : 'wavetable');
+    const leadInst = createDevice(template === 'ambient' ? 'gridsynth' : 'wavetable');
+    const bassNotes: MidiNote[] =
+      template === 'trap'
+        ? [
+            { id: uid('n'), pitch: 33, startBeat: 0, durationBeats: 1.75, velocity: 0.95 },
+            { id: uid('n'), pitch: 33, startBeat: 1.75, durationBeats: 2.0, velocity: 0.9 },
+            { id: uid('n'), pitch: 29, startBeat: 4, durationBeats: 2.25, velocity: 0.95 },
+            { id: uid('n'), pitch: 31, startBeat: 6.25, durationBeats: 1.75, velocity: 0.92 },
+          ]
+        : template === 'house'
+          ? [0, 0.75, 1.5, 2.5, 3.25, 4, 4.75, 5.5, 6.5, 7.25].map((b, i) => ({
+              id: uid('n'),
+              pitch: i < 5 ? 36 : 34,
+              startBeat: b,
+              durationBeats: 0.45,
+              velocity: 0.88,
+            }))
+          : [
+              { id: uid('n'), pitch: 45, startBeat: 0, durationBeats: 4, velocity: 0.75 },
+              { id: uid('n'), pitch: 41, startBeat: 4, durationBeats: 4, velocity: 0.75 },
+            ];
+
+    const leadNotes: MidiNote[] =
+      template === 'ambient'
+        ? [57, 60, 64, 67, 71].map((p) => ({
+            id: uid('n'),
+            pitch: p,
+            startBeat: 0,
+            durationBeats: 8,
+            velocity: 0.68,
+          }))
+        : [69, 72, 76, 74, 72, 69, 67, 69].map((p, i) => ({
+            id: uid('n'),
+            pitch: p,
+            startBeat: i,
+            durationBeats: 0.75,
+            velocity: 0.82,
+          }));
+
+    const templateTracks: Track[] = [
+      {
+        id: drumId,
+        name: template === 'trap' ? 'Trap 808 Drums' : template === 'house' ? 'House 909 Kit' : 'Soft Perc',
+        type: 'midi',
+        color: '#f43f5e',
+        volume: 0.92,
+        pan: 0,
+        muted: false,
+        solo: false,
+        armed: false,
+        frozen: false,
+        height: 86,
+        devices: [createDevice('drumrack'), createDevice('ott')],
+        clips: [
+          {
+            id: uid('clip'),
+            trackId: drumId,
+            type: 'midi',
+            name: 'Beat Pattern',
+            startBeat: 0,
+            durationBeats: 8,
+            color: '#f43f5e',
+            loop: true,
+            loopLengthBeats: 8,
+            notes: drumNotes,
+          },
+        ],
+      },
+      {
+        id: bassId,
+        name: template === 'trap' ? '808 Sub FM' : 'Wavetable Bass',
+        type: 'midi',
+        color: '#22d3ee',
+        volume: 0.82,
+        pan: 0,
+        muted: false,
+        solo: false,
+        armed: false,
+        frozen: false,
+        height: 86,
+        devices: [bassInst, createDevice('saturator'), createDevice('eq8')],
+        clips: [
+          {
+            id: uid('clip'),
+            trackId: bassId,
+            type: 'midi',
+            name: 'Bassline',
+            startBeat: 0,
+            durationBeats: 8,
+            color: '#22d3ee',
+            notes: bassNotes,
+          },
+        ],
+      },
+      {
+        id: leadId,
+        name: template === 'ambient' ? 'Grid Modular Pad' : 'Main Synth Lead',
+        type: 'midi',
+        color: '#a855f7',
+        volume: 0.76,
+        pan: 0,
+        muted: false,
+        solo: false,
+        armed: true,
+        frozen: false,
+        height: 86,
+        devices: [
+          leadInst,
+          createDevice(template === 'trap' ? 'grossbeat' : 'chorus'),
+          createDevice('reverb'),
+        ],
+        clips: [
+          {
+            id: uid('clip'),
+            trackId: leadId,
+            type: 'midi',
+            name: 'Lead Motif',
+            startBeat: 0,
+            durationBeats: 8,
+            color: '#a855f7',
+            notes: leadNotes,
+          },
+        ],
+      },
+    ];
+
+    set({
+      projectName: `${template.toUpperCase()} Session ${bpm}`,
+      bpm,
+      swingAmount: swing,
+      tracks: templateTracks,
+      selectedTrackId: leadId,
+      selectedTrackIds: [leadId],
+      selectedClipId: templateTracks[2].clips[0].id,
+      isPlaying: false,
+    });
+    syncEngineFromState(get());
+    get().notify(`Loaded ${template.toUpperCase()} Starter Template (${bpm} BPM)`, 'success');
+  },
+
+  setLaunchQuantize: (q) => {
+    const beats =
+      q === 'none' ? 0 : q === '1/4' ? 1 : q === '1/2' ? 2 : q === '2bars' ? 8 : 4;
+    audioEngine.setLaunchQuantizeBeats(beats);
+    set({ launchQuantize: q });
+  },
+
+  launchSessionSlot: async (trackId, sceneIdx) => {
+    const s = get();
+    const trk = s.tracks.find((t) => t.id === trackId);
+    const clip = trk?.sessionSlots?.[sceneIdx];
+    if (!trk || !clip) return;
+    await audioEngine.init();
+    syncEngineFromState(s);
+    await audioEngine.launchSessionClip(trackId, sceneIdx, clip);
+    set({ isPlaying: audioEngine.getIsPlaying(), selectedTrackId: trackId });
+  },
+
+  launchScene: async (sceneIdx) => {
+    const s = get();
+    await audioEngine.init();
+    syncEngineFromState(s);
+    for (const trk of s.tracks) {
+      if (trk.type === 'submix' || trk.type === 'return') continue;
+      const clip = trk.sessionSlots?.[sceneIdx];
+      if (clip) {
+        await audioEngine.launchSessionClip(trk.id, sceneIdx, clip);
+      } else {
+        audioEngine.stopSessionTrack(trk.id);
+      }
+    }
+    set({ isPlaying: audioEngine.getIsPlaying() });
+  },
+
+  stopSessionTrack: (trackId) => {
+    audioEngine.stopSessionTrack(trackId);
+  },
+
+  backToArrangement: () => {
+    audioEngine.stopAllSessionClips();
+    get().notify('Switched back to Arrangement Timeline playback', 'info');
+  },
+
+  addScene: (name) => {
+    set((s) => {
+      const idx = s.scenes.length;
+      const colors = ['#22d3ee', '#a855f7', '#10b981', '#f43f5e', '#f59e0b'];
+      return {
+        scenes: [
+          ...s.scenes,
+          { id: uid('scn'), name: name || `${idx + 1} • Scene ${idx + 1}`, color: colors[idx % colors.length] },
+        ],
+      };
+    });
+  },
+
+  deleteScene: (sceneIdx) => {
+    set((s) => {
+      if (s.scenes.length <= 1) return s;
+      return {
+        scenes: s.scenes.filter((_, idx) => idx !== sceneIdx),
+        tracks: s.tracks.map((t) => ({
+          ...t,
+          sessionSlots: t.sessionSlots
+            ? t.sessionSlots.filter((_, idx) => idx !== sceneIdx)
+            : undefined,
+        })),
+      };
+    });
+  },
+
+  createSessionClip: (trackId, sceneIdx) => {
+    const s = get();
+    const trk = s.tracks.find((t) => t.id === trackId);
+    if (!trk || trk.type !== 'midi') return;
+    get().pushHistory();
+    const newClip: MidiClip = {
+      id: uid('sclip'),
+      trackId,
+      type: 'midi',
+      name: `${trk.name} S${sceneIdx + 1}`,
+      startBeat: 0,
+      durationBeats: 4,
+      color: trk.color,
+      notes: [
+        { id: uid('sn'), pitch: 60, startBeat: 0, durationBeats: 0.5, velocity: 0.85 },
+        { id: uid('sn'), pitch: 64, startBeat: 1, durationBeats: 0.5, velocity: 0.8 },
+        { id: uid('sn'), pitch: 67, startBeat: 2, durationBeats: 0.5, velocity: 0.82 },
+        { id: uid('sn'), pitch: 72, startBeat: 3, durationBeats: 0.5, velocity: 0.88 },
+      ],
+    };
+    set((st) => ({
+      tracks: st.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const slots = [...(t.sessionSlots || [])];
+        while (slots.length <= sceneIdx) slots.push(null);
+        slots[sceneIdx] = newClip;
+        return { ...t, sessionSlots: slots };
+      }),
+    }));
+  },
+
+  deleteSessionSlot: (trackId, sceneIdx) => {
+    get().pushHistory();
+    set((st) => ({
+      tracks: st.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const slots = [...(t.sessionSlots || [])];
+        if (sceneIdx < slots.length) slots[sceneIdx] = null;
+        return { ...t, sessionSlots: slots };
+      }),
+    }));
+  },
+
+  captureSceneToArrangement: (sceneIdx) => {
+    const s = get();
+    const insertBeat = Math.round(audioEngine.getPlayheadBeat() / 4) * 4;
+    get().pushHistory();
+    let count = 0;
+    const nextTracks = s.tracks.map((t) => {
+      const sClip = t.sessionSlots?.[sceneIdx];
+      if (!sClip) return t;
+      count++;
+      const cloned: Clip = JSON.parse(JSON.stringify(sClip));
+      cloned.id = uid('clip');
+      cloned.startBeat = insertBeat;
+      if (cloned.type === 'midi') {
+        cloned.notes = cloned.notes.map((n) => ({ ...n, id: uid('n') }));
+      }
+      return { ...t, clips: [...t.clips, cloned] };
+    });
+    set({ tracks: nextTracks });
+    syncEngineFromState(get());
+    get().notify(
+      `Captured ${count} Session clips from "${s.scenes[sceneIdx]?.name || 'Scene'}" to Arrangement @ Bar ${insertBeat / 4 + 1}`,
+      'success'
+    );
   },
 
   setMasterVolume: (masterVolume) => {
@@ -736,17 +1734,40 @@ export const useDawStore = create<DawState>((set, get) => ({
   toggleQwertyMidi: () => set((s) => ({ qwertyMidiEnabled: !s.qwertyMidiEnabled })),
   setMidiInputs: (midiInputs) => set({ midiInputs }),
 
-  selectTrack: (trackId) => {
+  selectTrack: (trackId, opts) => {
     if (trackId === 'trk_master') {
-      set({ selectedTrackId: 'trk_master', selectedClipId: null, bottomTab: 'devices' });
+      set({
+        selectedTrackId: 'trk_master',
+        selectedTrackIds: [],
+        selectedClipId: null,
+        bottomTab: 'devices',
+      });
       return;
     }
-    const trk = get().tracks.find((t) => t.id === trackId);
-    set((s) => ({
+    const s = get();
+    const trk = s.tracks.find((t) => t.id === trackId);
+    if (opts?.multi && trk && trk.type !== 'submix' && trk.type !== 'return') {
+      const exists = s.selectedTrackIds.includes(trackId);
+      const nextIds = exists
+        ? s.selectedTrackIds.filter((id) => id !== trackId)
+        : [...s.selectedTrackIds.filter((id) => {
+            const found = s.tracks.find((t) => t.id === id);
+            return found && found.type !== 'submix' && found.type !== 'return';
+          }), trackId];
+      set({
+        selectedTrackId: trackId,
+        selectedTrackIds: nextIds.length > 0 ? nextIds : [trackId],
+      });
+      return;
+    }
+
+    set((st) => ({
       selectedTrackId: trackId,
+      selectedTrackIds: [trackId],
+      bottomTab: trk?.type === 'submix' || trk?.type === 'return' ? 'devices' : st.bottomTab,
       selectedClipId:
-        trk && trk.clips.some((c) => c.id === s.selectedClipId)
-          ? s.selectedClipId
+        trk && trk.clips.some((c) => c.id === st.selectedClipId)
+          ? st.selectedClipId
           : trk?.clips[0]?.id ?? null,
     }));
   },
@@ -754,6 +1775,7 @@ export const useDawStore = create<DawState>((set, get) => ({
   selectClip: (trackId, clipId, openClipTab = false) => {
     set((s) => ({
       selectedTrackId: trackId,
+      selectedTrackIds: [trackId],
       selectedClipId: clipId,
       bottomTab: openClipTab ? 'clip' : s.bottomTab,
     }));
@@ -762,39 +1784,86 @@ export const useDawStore = create<DawState>((set, get) => ({
   addTrack: (type, name) => {
     get().pushHistory();
     const s = get();
-    const id = uid('trk');
-    const color = TRACK_COLORS[s.tracks.length % TRACK_COLORS.length];
+    const id = uid(type === 'submix' ? 'sub' : type === 'return' ? 'ret' : 'trk');
+    const color =
+      type === 'submix'
+        ? '#38bdf8'
+        : type === 'return'
+          ? '#34d399'
+          : TRACK_COLORS[s.tracks.length % TRACK_COLORS.length];
+    const subCount = s.tracks.filter((t) => t.type === 'submix').length + 1;
+    const retCount = s.tracks.filter((t) => t.type === 'return').length;
+    const retLetter = String.fromCharCode(65 + (retCount % 26));
     const track: Track = {
       id,
-      name: name || (type === 'midi' ? `MIDI ${s.tracks.length + 1}` : `Audio ${s.tracks.length + 1}`),
+      name:
+        name ||
+        (type === 'return'
+          ? `${retLetter}-Return`
+          : type === 'submix'
+            ? `Submix ${subCount}`
+            : type === 'midi'
+              ? `MIDI ${s.tracks.length + 1}`
+              : `Audio ${s.tracks.length + 1}`),
       type,
+      returnLabel: type === 'return' ? retLetter : undefined,
       color,
-      volume: 0.85,
+      volume: type === 'submix' ? 1.0 : 0.85,
       pan: 0,
       muted: false,
       solo: false,
       armed: false,
       frozen: false,
-      height: 86,
-      devices: type === 'midi' ? [createDevice('polysynth')] : [createDevice('eq3')],
+      collapsed: false,
+      height: type === 'return' ? 54 : type === 'submix' ? 72 : 86,
+      devices:
+        type === 'return'
+          ? [createDevice('reverb')]
+          : type === 'submix'
+            ? [createDevice('eq3'), createDevice('compressor')]
+            : type === 'midi'
+              ? [createDevice('polysynth')]
+              : [createDevice('eq3')],
       clips: [],
     };
+    // Insert normal/submix tracks before Return tracks so Returns stay neatly grouped at the bottom
+    const firstRetIdx = s.tracks.findIndex((t) => t.type === 'return');
+    const nextTracks =
+      type === 'return' || firstRetIdx < 0
+        ? [...s.tracks, track]
+        : [...s.tracks.slice(0, firstRetIdx), track, ...s.tracks.slice(firstRetIdx)];
     set({
-      tracks: [...s.tracks, track],
+      tracks: nextTracks,
       selectedTrackId: id,
+      selectedTrackIds: [id],
       selectedClipId: null,
+      bottomTab: type === 'submix' || type === 'return' ? 'devices' : s.bottomTab,
     });
     syncEngineFromState(get());
     return id;
   },
 
+  addReturnTrack: (name) => {
+    return get().addTrack('return', name);
+  },
+
   deleteTrack: (trackId) => {
     get().pushHistory();
     set((s) => {
-      const tracks = s.tracks.filter((t) => t.id !== trackId);
+      const target = s.tracks.find((t) => t.id === trackId);
+      // If deleting a submix, unpack its child tracks safely rather than losing them
+      const tracks = s.tracks
+        .filter((t) => t.id !== trackId)
+        .map((t) =>
+          target?.type === 'submix' && t.parentSubmixId === trackId
+            ? { ...t, parentSubmixId: null }
+            : t
+        );
+      const nextSel = s.selectedTrackId === trackId ? tracks[0]?.id ?? null : s.selectedTrackId;
       return {
         tracks,
-        selectedTrackId: s.selectedTrackId === trackId ? tracks[0]?.id ?? null : s.selectedTrackId,
+        selectedTrackId: nextSel,
+        selectedTrackIds: nextSel ? [nextSel] : [],
         selectedClipId: s.selectedTrackId === trackId ? null : s.selectedClipId,
       };
     });
@@ -806,6 +1875,242 @@ export const useDawStore = create<DawState>((set, get) => ({
       tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
     }));
     syncEngineFromState(get());
+  },
+
+  setTrackSend: (trackId, returnTrackId, amount) => {
+    const clamped = Math.max(0, Math.min(1, amount));
+    set((s) => ({
+      tracks: s.tracks.map((t) =>
+        t.id === trackId
+          ? { ...t, sends: { ...(t.sends || {}), [returnTrackId]: clamped } }
+          : t
+      ),
+    }));
+    syncEngineFromState(get());
+  },
+
+  setTrackAutomationTarget: (trackId, target) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) =>
+        t.id === trackId ? { ...t, activeAutomationTarget: target } : t
+      ),
+    }));
+  },
+
+  upsertAutomationPoint: (trackId, target, beat, value, pointId) => {
+    const clampedBeat = Math.max(0, Math.min(128, Math.round(beat * 16) / 16));
+    const clampedVal = Math.max(0, Math.min(1, value));
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const lanes = [...(t.automationLanes || [])];
+        let idx = lanes.findIndex((l) => l.target === target);
+        if (idx < 0) {
+          const newLane: AutomationLane = {
+            id: uid('auto'),
+            target,
+            enabled: true,
+            points: [],
+          };
+          lanes.push(newLane);
+          idx = lanes.length - 1;
+        }
+        const lane = { ...lanes[idx], points: [...lanes[idx].points] };
+        if (pointId) {
+          const pIdx = lane.points.findIndex((p) => p.id === pointId);
+          if (pIdx >= 0) {
+            lane.points[pIdx] = { ...lane.points[pIdx], beat: clampedBeat, value: clampedVal };
+          } else {
+            lane.points.push({ id: pointId, beat: clampedBeat, value: clampedVal });
+          }
+        } else {
+          lane.points.push({ id: uid('ap'), beat: clampedBeat, value: clampedVal });
+        }
+        lane.points.sort((a, b) => a.beat - b.beat);
+        lanes[idx] = lane;
+        return { ...t, activeAutomationTarget: target, automationLanes: lanes };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  deleteAutomationPoint: (trackId, target, pointId) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const lanes = (t.automationLanes || []).map((l) =>
+          l.target === target ? { ...l, points: l.points.filter((p) => p.id !== pointId) } : l
+        );
+        return { ...t, automationLanes: lanes };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  clearAutomationLane: (trackId, target) => {
+    get().pushHistory();
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const lanes = (t.automationLanes || []).map((l) =>
+          l.target === target ? { ...l, points: [] } : l
+        );
+        return { ...t, automationLanes: lanes };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  toggleAutomationLaneEnabled: (trackId, target) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const lanes = (t.automationLanes || []).map((l) =>
+          l.target === target ? { ...l, enabled: !l.enabled } : l
+        );
+        return { ...t, automationLanes: lanes };
+      }),
+    }));
+    syncEngineFromState(get());
+  },
+
+  createSubmixFromTracks: (trackIds, name) => {
+    const s = get();
+    const validIds = new Set(
+      trackIds.filter((id) => {
+        const t = s.tracks.find((tr) => tr.id === id);
+        return t && t.type !== 'submix' && t.type !== 'return';
+      })
+    );
+    if (validIds.size === 0) {
+      return get().addTrack('submix', name);
+    }
+
+    get().pushHistory();
+    const submixId = uid('sub');
+    const subCount = s.tracks.filter((t) => t.type === 'submix').length + 1;
+    const submix: Track = {
+      id: submixId,
+      name: name || `Submix ${subCount}`,
+      type: 'submix',
+      color: '#38bdf8',
+      volume: 1.0,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      frozen: false,
+      collapsed: false,
+      height: 72,
+      devices: [createDevice('eq3'), createDevice('compressor')],
+      clips: [],
+    };
+
+    const firstIdx = s.tracks.findIndex((t) => validIds.has(t.id));
+    const packedChildren = s.tracks
+      .filter((t) => validIds.has(t.id))
+      .map((t) => ({ ...t, parentSubmixId: submixId }));
+    const remaining = s.tracks.filter((t) => !validIds.has(t.id));
+
+    const insertAt = Math.min(Math.max(0, firstIdx), remaining.length);
+    const nextTracks = [
+      ...remaining.slice(0, insertAt),
+      submix,
+      ...packedChildren,
+      ...remaining.slice(insertAt),
+    ];
+
+    set({
+      tracks: nextTracks,
+      selectedTrackId: submixId,
+      selectedTrackIds: [submixId],
+      selectedClipId: null,
+      bottomTab: 'devices',
+    });
+    syncEngineFromState(get());
+    get().notify(
+      `Packed ${packedChildren.length} track${packedChildren.length === 1 ? '' : 's'} into "${submix.name}" — add plugins in the Device Chain!`,
+      'success'
+    );
+    return submixId;
+  },
+
+  assignTrackToSubmix: (trackId, submixId) => {
+    const s = get();
+    const target = s.tracks.find((t) => t.id === trackId);
+    if (!target || target.type === 'submix') return;
+    if (submixId && !s.tracks.some((t) => t.id === submixId && t.type === 'submix')) return;
+
+    get().pushHistory();
+    const updatedTrack: Track = { ...target, parentSubmixId: submixId };
+    const withoutTarget = s.tracks.filter((t) => t.id !== trackId);
+
+    let nextTracks: Track[];
+    if (submixId) {
+      // Place directly at the end of that submix's children block
+      let insertIdx = withoutTarget.findIndex((t) => t.id === submixId) + 1;
+      while (insertIdx < withoutTarget.length && withoutTarget[insertIdx].parentSubmixId === submixId) {
+        insertIdx++;
+      }
+      nextTracks = [
+        ...withoutTarget.slice(0, insertIdx),
+        updatedTrack,
+        ...withoutTarget.slice(insertIdx),
+      ];
+    } else {
+      // Unpack: place directly after the old submix block
+      const oldSubId = target.parentSubmixId;
+      let insertIdx = withoutTarget.length;
+      if (oldSubId) {
+        const subIdx = withoutTarget.findIndex((t) => t.id === oldSubId);
+        if (subIdx >= 0) {
+          insertIdx = subIdx + 1;
+          while (insertIdx < withoutTarget.length && withoutTarget[insertIdx].parentSubmixId === oldSubId) {
+            insertIdx++;
+          }
+        }
+      }
+      nextTracks = [
+        ...withoutTarget.slice(0, insertIdx),
+        updatedTrack,
+        ...withoutTarget.slice(insertIdx),
+      ];
+    }
+
+    set({ tracks: nextTracks });
+    syncEngineFromState(get());
+    const subName = submixId ? s.tracks.find((t) => t.id === submixId)?.name : null;
+    get().notify(
+      subName ? `Packed "${target.name}" into "${subName}"` : `Unpacked "${target.name}" from submix`,
+      'info'
+    );
+  },
+
+  unpackSubmix: (submixId) => {
+    const s = get();
+    const sub = s.tracks.find((t) => t.id === submixId && t.type === 'submix');
+    if (!sub) return;
+    get().pushHistory();
+    const nextTracks = s.tracks
+      .filter((t) => t.id !== submixId)
+      .map((t) => (t.parentSubmixId === submixId ? { ...t, parentSubmixId: null } : t));
+
+    const nextSel = nextTracks[0]?.id ?? null;
+    set({
+      tracks: nextTracks,
+      selectedTrackId: s.selectedTrackId === submixId ? nextSel : s.selectedTrackId,
+      selectedTrackIds: nextSel ? [nextSel] : [],
+    });
+    syncEngineFromState(get());
+    get().notify(`Unpacked "${sub.name}"`, 'info');
+  },
+
+  toggleSubmixCollapsed: (submixId) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) =>
+        t.id === submixId && t.type === 'submix' ? { ...t, collapsed: !t.collapsed } : t
+      ),
+    }));
   },
 
   addMidiClip: (trackId, startBeat, durationBeats = 4) => {
@@ -1159,8 +2464,21 @@ export const useDawStore = create<DawState>((set, get) => ({
   },
 
   addDeviceToTrack: (trackId, type, vstPlugin) => {
-    if (trackId === 'trk_master' && (type === 'polysynth' || type === 'drumrack')) {
-      get().notify('Instruments cannot be placed on the Master Track — only Audio FX & VSTs.', 'error');
+    const targetTrk = get().tracks.find((t) => t.id === trackId);
+    if (
+      (trackId === 'trk_master' || targetTrk?.type === 'submix' || targetTrk?.type === 'return') &&
+      (isInstrumentType(type) || isMidiFxType(type))
+    ) {
+      get().notify(
+        `Instruments & MIDI FX cannot be placed on ${
+          trackId === 'trk_master'
+            ? 'the Master Track'
+            : targetTrk?.type === 'return'
+              ? 'a Return Bus'
+              : 'a Submix Bus'
+        } — only Audio FX & VSTs.`,
+        'error'
+      );
       return;
     }
     get().pushHistory();
@@ -1188,10 +2506,17 @@ export const useDawStore = create<DawState>((set, get) => ({
     set((s) => ({
       tracks: s.tracks.map((t) => {
         if (t.id !== trackId) return t;
-        // Replace existing instrument if adding an instrument
-        if (type === 'polysynth' || type === 'drumrack') {
-          const rest = t.devices.filter((d) => d.type !== 'polysynth' && d.type !== 'drumrack');
-          return { ...t, devices: [dev, ...rest] };
+        if (isMidiFxType(type)) {
+          // Insert MIDI FX at the very front of the chain (before instruments, like Ableton!)
+          const midiFx = t.devices.filter((d) => isMidiFxType(d.type));
+          const rest = t.devices.filter((d) => !isMidiFxType(d.type));
+          return { ...t, devices: [...midiFx, dev, ...rest] };
+        }
+        if (isInstrumentType(type)) {
+          // Replace existing instrument right after any MIDI FX
+          const midiFx = t.devices.filter((d) => isMidiFxType(d.type));
+          const audioFx = t.devices.filter((d) => !isMidiFxType(d.type) && !isInstrumentType(d.type));
+          return { ...t, devices: [...midiFx, dev, ...audioFx] };
         }
         return { ...t, devices: [...t.devices, dev] };
       }),
@@ -1301,6 +2626,107 @@ export const useDawStore = create<DawState>((set, get) => ({
       ),
     }));
     syncEngineFromState(get());
+  },
+
+  // ==================== SLICE TO DRUM RACK (ABLETON SIMPLER SLICE) ====================
+
+  sliceAssetToDrumRack: async (audioAssetId, slices = 8) => {
+    const srcBuf = audioAssets.get(audioAssetId);
+    if (!srcBuf) {
+      get().notify('No audio sample found to slice.', 'error');
+      return;
+    }
+    const ctx = await audioEngine.init();
+    const count = Math.max(4, Math.min(16, slices));
+    const sliceFrames = Math.max(256, Math.floor(srcBuf.length / count));
+    const drumDev = createDevice('drumrack');
+    if (drumDev.type !== 'drumrack') return;
+
+    const newAssets: Record<string, AudioAsset> = {};
+    const midiNotes: MidiNote[] = [];
+    const stepBeats = 8 / count;
+
+    for (let i = 0; i < count; i++) {
+      const startFrame = i * sliceFrames;
+      const len = Math.min(sliceFrames, srcBuf.length - startFrame);
+      if (len <= 0) break;
+      const sliceBuf = ctx.createBuffer(srcBuf.numberOfChannels, len, srcBuf.sampleRate);
+      for (let ch = 0; ch < srcBuf.numberOfChannels; ch++) {
+        const sData = srcBuf.getChannelData(ch);
+        const dData = sliceBuf.getChannelData(ch);
+        for (let f = 0; f < len; f++) {
+          // Tiny 3ms fade-out to avoid slice clicks
+          const fade = f > len - 128 ? (len - f) / 128 : 1;
+          dData[f] = sData[startFrame + f] * fade;
+        }
+      }
+      const sliceId = uid('slice');
+      const meta = audioAssets.set(sliceId, sliceBuf, `Slice ${i + 1}.wav`);
+      newAssets[sliceId] = meta;
+      if (drumDev.params.pads[i]) {
+        drumDev.params.pads[i] = {
+          ...drumDev.params.pads[i],
+          name: `Slice ${i + 1}`,
+          synthType: 'sample',
+          audioAssetId: sliceId,
+        };
+      }
+      midiNotes.push({
+        id: uid('n'),
+        pitch: 36 + i,
+        startBeat: i * stepBeats,
+        durationBeats: stepBeats * 0.95,
+        velocity: 0.92,
+      });
+    }
+
+    get().pushHistory();
+    const trackId = uid('trk');
+    const clipId = uid('clip');
+    const newTrack: Track = {
+      id: trackId,
+      name: `Sliced Drum Rack (${count})`,
+      type: 'midi',
+      color: '#ec4899',
+      volume: 0.9,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      frozen: false,
+      height: 86,
+      devices: [drumDev],
+      clips: [
+        {
+          id: clipId,
+          trackId,
+          type: 'midi',
+          name: `Chopped Pattern (${count} slices)`,
+          startBeat: 0,
+          durationBeats: 8,
+          color: '#ec4899',
+          notes: midiNotes,
+        },
+      ],
+    };
+
+    set((s) => {
+      const firstRet = s.tracks.findIndex((t) => t.type === 'return');
+      const nextTracks =
+        firstRet < 0
+          ? [...s.tracks, newTrack]
+          : [...s.tracks.slice(0, firstRet), newTrack, ...s.tracks.slice(firstRet)];
+      return {
+        tracks: nextTracks,
+        assets: { ...s.assets, ...newAssets },
+        selectedTrackId: trackId,
+        selectedTrackIds: [trackId],
+        selectedClipId: clipId,
+        bottomTab: 'devices',
+      };
+    });
+    syncEngineFromState(get());
+    get().notify(`Sliced sample into ${count} Drum Rack pads & created MIDI groove!`, 'success');
   },
 
   // ==================== CLIP RENDERING (FREEZE / FLATTEN / BOUNCE / CONSOLIDATE) ====================
@@ -1912,7 +3338,8 @@ export const useDawStore = create<DawState>((set, get) => ({
         startBeat,
         endBeat,
         s.bpm,
-        s.masterTrack
+        s.masterTrack,
+        s.swingAmount
       );
       const wavArr = encodeAudioBufferToWav(mixBuf);
       let blob = new Blob([wavArr], { type: 'audio/wav' });

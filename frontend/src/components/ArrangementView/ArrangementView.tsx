@@ -1,13 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeftRight,
   AudioWaveform,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Drum,
+  Flag,
+  Folder,
+  FolderOutput,
+  FolderPlus,
   GitFork,
   Layers,
+  ListTree,
   Mic,
   Move,
   Music,
@@ -17,6 +24,7 @@ import {
   RefreshCcw,
   Repeat,
   Scissors,
+  Send,
   Snowflake,
   Sparkles,
   Trash2,
@@ -24,11 +32,13 @@ import {
 } from 'lucide-react';
 import { audioEngine } from '../../audio/AudioEngine';
 import { useDawStore } from '../../state/useDawStore';
-import { AudioAsset, AudioClip, Clip, MidiClip, Track } from '../../types/daw';
+import { AudioAsset, AudioClip, AutomationTarget, Clip, MidiClip, Track } from '../../types/daw';
+import { AUTOMATION_TARGETS } from '../../utils/automationUtils';
+import { useResizableNumber } from '../common/ResizeHandle';
+import { AutomationOverlay } from './AutomationOverlay';
 
 const TOTAL_BARS = 32;
 const TOTAL_BEATS = TOTAL_BARS * 4;
-const HEADER_W = 256;
 
 const AudioClipWaveform: React.FC<{
   clip: AudioClip;
@@ -215,19 +225,41 @@ export const ArrangementView: React.FC = () => {
     masterTrack,
     assets,
     selectedTrackId,
+    selectedTrackIds,
     selectedClipId,
     pixelsPerBeat,
     snapGrid,
     loopEnabled,
     loopStartBeat,
     loopEndBeat,
+    automationMode,
+    toggleAutomationMode,
+    markers,
+    addMarker,
+    deleteMarker,
+    toggleTakeLanes,
+    addTakeLaneFromCurrent,
+    promoteTakeClipToMain,
+    deleteTakeLane,
+    upsertTempoAutomationPoint,
+    deleteTempoAutomationPoint,
     backendHealth,
     selectTrack,
     selectClip,
     addTrack,
+    addReturnTrack,
     deleteTrack,
     updateTrack,
     updateMasterTrack,
+    setTrackSend,
+    setTrackAutomationTarget,
+    upsertAutomationPoint,
+    deleteAutomationPoint,
+    clearAutomationLane,
+    createSubmixFromTracks,
+    assignTrackToSubmix,
+    unpackSubmix,
+    toggleSubmixCollapsed,
     addMidiClip,
     updateClip,
     moveClip,
@@ -256,7 +288,92 @@ export const ArrangementView: React.FC = () => {
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [submixMenu, setSubmixMenu] = useState<{ x: number; y: number; track: Track } | null>(null);
   const [dragFileOver, setDragFileOver] = useState(false);
+
+  // Resizable Track Header Column & Master Track Row Height
+  const [headerWidth, setHeaderWidth, resetHeaderWidth] = useResizableNumber(
+    'arrangement.headerWidth',
+    256,
+    190,
+    420
+  );
+  const [masterHeight, setMasterHeight, resetMasterHeight] = useResizableNumber(
+    'arrangement.masterHeight',
+    74,
+    68,
+    220
+  );
+
+  const startHeaderWidthResize = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const origW = headerWidth;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: PointerEvent) => {
+      setHeaderWidth(Math.max(190, Math.min(420, origW + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startTrackHeightResize = (e: React.PointerEvent, track: Track) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const origH = automationMode ? Math.max(92, track.height) : track.height;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: PointerEvent) => {
+      const nextH = Math.max(56, Math.min(260, Math.round(origH + (ev.clientY - startY))));
+      updateTrack(track.id, { height: nextH });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startMasterHeightResize = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const origH = masterHeight;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: PointerEvent) => {
+      setMasterHeight(Math.max(68, Math.min(220, Math.round(origH - (ev.clientY - startY)))));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const [clipDrag, setClipDrag] = useState<
     | {
@@ -333,9 +450,12 @@ export const ArrangementView: React.FC = () => {
     return () => cancelAnimationFrame(raf);
   }, [pixelsPerBeat, tracks]);
 
-  // Close context menu on outside click
+  // Close context menus on outside click
   useEffect(() => {
-    const close = () => setCtxMenu(null);
+    const close = () => {
+      setCtxMenu(null);
+      setSubmixMenu(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, []);
@@ -452,7 +572,7 @@ export const ArrangementView: React.FC = () => {
     if (!file || !file.type.startsWith('audio/')) return;
     const rect = timelineScrollRef.current?.getBoundingClientRect();
     const scrollLeft = timelineScrollRef.current?.scrollLeft || 0;
-    const x = rect ? e.clientX - rect.left - HEADER_W + scrollLeft : 0;
+    const x = rect ? e.clientX - rect.left - headerWidth + scrollLeft : 0;
     const dropBeat = snapBeat(Math.max(0, x / pixelsPerBeat));
     await importAudioFileToTrack(
       file,
@@ -475,18 +595,39 @@ export const ArrangementView: React.FC = () => {
     >
       {/* Scrollable Arrangement Container */}
       <div ref={timelineScrollRef} className="flex-1 overflow-auto relative">
-        <div style={{ width: HEADER_W + totalWidth }} className="min-h-full flex flex-col">
+        <div style={{ width: headerWidth + totalWidth }} className="min-h-full flex flex-col">
           {/* Sticky Ruler Row */}
           <div className="sticky top-0 z-30 flex h-8 bg-[#0f1523] border-b border-slate-800">
             {/* Corner Track Controls Header */}
             <div
-              style={{ width: HEADER_W }}
-              className="sticky left-0 z-40 bg-[#101727] border-r border-slate-800 px-2.5 flex items-center justify-between shrink-0"
+              style={{ width: headerWidth }}
+              className="sticky left-0 z-40 bg-[#101727] border-r border-slate-800 px-2.5 flex items-center justify-between shrink-0 relative"
             >
+              {/* Drag right edge to resize Track Header column */}
+              <div
+                onPointerDown={startHeaderWidthResize}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  resetHeaderWidth();
+                }}
+                title="Drag to resize Track Header column (double-click to reset)"
+                className="absolute right-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-50 hover:bg-cyan-400/60 transition-colors"
+              />
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Tracks ({tracks.length})
+                Tracks
               </span>
               <div className="flex items-center gap-1">
+                <button
+                  onClick={toggleAutomationMode}
+                  className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-semibold transition-colors ${
+                    automationMode
+                      ? 'bg-pink-500/25 border-pink-400/70 text-pink-200 shadow-[0_0_8px_rgba(236,72,153,0.4)]'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-pink-200'
+                  }`}
+                  title="Toggle Automation Mode (Press A) — draw Volume, Pan, Send & Filter envelopes"
+                >
+                  <Activity className="w-2.5 h-2.5" /> Auto
+                </button>
                 <button
                   onClick={() => addTrack('midi')}
                   className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 hover:bg-violet-500/30 text-[10px] font-semibold"
@@ -499,7 +640,41 @@ export const ArrangementView: React.FC = () => {
                   className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/30 text-[10px] font-semibold"
                   title="Add Audio Track"
                 >
-                  <Plus className="w-2.5 h-2.5" /> Audio
+                  <Plus className="w-2.5 h-2.5" /> Aud
+                </button>
+                <button
+                  onClick={() => {
+                    const packable = selectedTrackIds.filter((id) => {
+                      const t = tracks.find((tr) => tr.id === id);
+                      return t && t.type !== 'submix' && t.type !== 'return';
+                    });
+                    if (packable.length > 0) {
+                      createSubmixFromTracks(packable);
+                    } else {
+                      addTrack('submix');
+                    }
+                  }}
+                  className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 hover:bg-sky-500/30 text-[10px] font-semibold"
+                  title="Pack selected track(s) into a Submix Bus (Cmd+Click tracks to multi-select, or press Cmd+G)"
+                >
+                  <FolderPlus className="w-2.5 h-2.5" />
+                  {selectedTrackIds.filter((id) => tracks.some((t) => t.id === id && t.type !== 'submix' && t.type !== 'return')).length > 1
+                    ? `(${selectedTrackIds.filter((id) => tracks.some((t) => t.id === id && t.type !== 'submix' && t.type !== 'return')).length})`
+                    : 'Sub'}
+                </button>
+                <button
+                  onClick={() => addReturnTrack()}
+                  className="p-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/30"
+                  title="Add Aux Return Bus Track"
+                >
+                  <Send className="w-2.5 h-2.5" />
+                </button>
+                <button
+                  onClick={() => addMarker(audioEngine.getPlayheadBeat())}
+                  className="p-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 hover:bg-amber-500/30"
+                  title="Drop Arrangement Cue Marker / Locator at Playhead"
+                >
+                  <Flag className="w-2.5 h-2.5" />
                 </button>
               </div>
             </div>
@@ -517,6 +692,32 @@ export const ArrangementView: React.FC = () => {
                   className="absolute top-0 bottom-0 border-l border-slate-700/80 pl-1.5 pt-0.5 text-[10px] font-mono text-slate-400 pointer-events-none"
                 >
                   {barIdx + 1}
+                </div>
+              ))}
+
+              {/* Arrangement Cue Markers / Locators (Ableton / FL / Bitwig) */}
+              {markers.map((m) => (
+                <div
+                  key={m.id}
+                  style={{ left: m.beat * pixelsPerBeat }}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    seekBeat(m.beat);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    deleteMarker(m.id);
+                  }}
+                  className="absolute top-0 z-20 flex items-center gap-0.5 px-1.5 py-0.5 rounded-r text-[9px] font-bold cursor-pointer border-l-2 shadow-sm hover:brightness-125"
+                  title={`Jump to "${m.name}" (Bar ${(m.beat / 4 + 1).toFixed(1)}) • Right-click to remove`}
+                >
+                  <span
+                    className="px-1 rounded-sm text-slate-950 leading-tight"
+                    style={{ backgroundColor: m.color }}
+                  >
+                    ⚑ {m.name}
+                  </span>
                 </div>
               ))}
 
@@ -575,7 +776,7 @@ export const ArrangementView: React.FC = () => {
           <div className="relative flex-1 flex flex-col">
             {/* Playhead vertical line */}
             <div
-              style={{ left: HEADER_W }}
+              style={{ left: headerWidth }}
               className="absolute top-0 bottom-0 right-0 pointer-events-none z-20 overflow-hidden"
             >
               <div
@@ -585,37 +786,133 @@ export const ArrangementView: React.FC = () => {
             </div>
 
             {tracks.map((track) => {
+              const parentSubmix = track.parentSubmixId
+                ? tracks.find((t) => t.id === track.parentSubmixId && t.type === 'submix')
+                : undefined;
+
+              // Hide child tracks when their parent Submix is collapsed
+              if (parentSubmix?.collapsed) return null;
+
+              const isSubmix = track.type === 'submix';
+              const isReturn = track.type === 'return';
               const isSelected = track.id === selectedTrackId;
+              const isMultiSelected = selectedTrackIds.includes(track.id);
+              const submixChildren = isSubmix
+                ? tracks.filter((t) => t.parentSubmixId === track.id)
+                : [];
+              const returnTracks = tracks.filter((t) => t.type === 'return');
+              const activeAutoTarget: AutomationTarget = track.activeAutomationTarget || 'volume';
+
               return (
+                <React.Fragment key={track.id}>
                 <div
-                  key={track.id}
-                  style={{ height: track.height }}
-                  onClick={() => selectTrack(track.id)}
-                  className={`flex border-b border-slate-800/80 transition-colors ${
-                    isSelected ? 'bg-[#11192b]/80' : 'bg-[#0b101b]/50'
+                  style={{ height: automationMode ? Math.max(92, track.height) : track.height }}
+                  onClick={(e) => selectTrack(track.id, { multi: e.metaKey || e.ctrlKey })}
+                  className={`relative flex border-b border-slate-800/80 transition-colors ${
+                    isReturn
+                      ? isSelected
+                        ? 'bg-[#0d211d]/90 border-t border-emerald-500/25'
+                        : 'bg-[#091716]/80 border-t border-emerald-500/15'
+                      : isSubmix
+                        ? isSelected
+                          ? 'bg-[#122036]/90'
+                          : 'bg-[#0e182b]/75'
+                        : isMultiSelected
+                          ? 'bg-[#11192b]/85'
+                          : 'bg-[#0b101b]/50'
                   }`}
                 >
                   {/* Sticky Left Track Header */}
                   <div
-                    style={{ width: HEADER_W }}
-                    className={`sticky left-0 z-20 shrink-0 border-r border-slate-800 flex items-stretch transition-colors ${
-                      isSelected ? 'bg-[#151f35]' : 'bg-[#101625]'
-                    }`}
+                    style={{ width: headerWidth }}
+                    className={`sticky left-0 z-20 shrink-0 border-r border-slate-800 flex items-stretch transition-colors relative ${
+                      isSubmix
+                        ? isSelected
+                          ? 'bg-[#152540]'
+                          : 'bg-[#101c30]'
+                        : isMultiSelected
+                          ? 'bg-[#151f35]'
+                          : 'bg-[#101625]'
+                    } ${isMultiSelected && selectedTrackIds.length > 1 ? 'ring-1 ring-inset ring-sky-400/60' : ''}`}
                   >
+                    {/* Drag right edge to resize Track Header column */}
+                    <div
+                      onPointerDown={startHeaderWidthResize}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        resetHeaderWidth();
+                      }}
+                      title="Drag to resize Track Header column (double-click to reset)"
+                      className="absolute right-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-30 hover:bg-cyan-400/60 transition-colors"
+                    />
+                    {/* Drag bottom edge to resize this Track's row height */}
+                    <div
+                      onPointerDown={(e) => startTrackHeightResize(e, track)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        updateTrack(track.id, { height: isSubmix ? 76 : 88 });
+                      }}
+                      title={`Drag to resize "${track.name}" height (double-click to reset)`}
+                      className="absolute left-0 right-0 bottom-[-2px] h-[5px] cursor-row-resize z-30 hover:bg-cyan-400/65 transition-colors"
+                    />
+                    {/* Tree Indent Rail for Child Tracks packed inside a Submix */}
+                    {parentSubmix && (
+                      <div
+                        className="w-3 shrink-0 bg-[#0b1323] flex items-center justify-center border-r border-sky-500/35"
+                        title={`Packed inside Submix: ${parentSubmix.name}`}
+                      >
+                        <div className="w-[2px] h-full bg-sky-400/50" />
+                      </div>
+                    )}
+
                     {/* Color Stripe */}
                     <div
                       className="w-1.5 shrink-0"
                       style={{
-                        backgroundColor: track.frozen ? '#38bdf8' : track.color,
-                        boxShadow: isSelected ? `0 0 10px ${track.color}` : 'none',
+                        backgroundColor: isSubmix
+                          ? '#38bdf8'
+                          : track.frozen
+                            ? '#38bdf8'
+                            : track.color,
+                        boxShadow: isSelected
+                          ? `0 0 10px ${isSubmix ? '#38bdf8' : track.color}`
+                          : 'none',
                       }}
                     />
 
                     {/* Main Track Header Controls */}
                     <div className="flex-1 p-2 flex flex-col justify-between min-w-0">
                       <div className="flex items-center justify-between gap-1">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {track.frozen ? (
+                        <div className="flex items-center gap-1 min-w-0">
+                          {isReturn ? (
+                            <>
+                              <Send className="w-3 h-3 text-emerald-400 shrink-0" />
+                              <span className="text-[8px] font-mono font-bold px-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 shrink-0">
+                                RET {track.returnLabel || ''}
+                              </span>
+                            </>
+                          ) : isSubmix ? (
+                            <>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSubmixCollapsed(track.id);
+                                }}
+                                className="p-0.5 text-sky-300 hover:text-white shrink-0"
+                                title={track.collapsed ? 'Expand Submix' : 'Collapse Submix'}
+                              >
+                                {track.collapsed ? (
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <Folder className="w-3 h-3 text-sky-400 shrink-0" />
+                              <span className="text-[8px] font-mono font-bold px-1 rounded bg-sky-500/20 text-sky-300 border border-sky-400/40 shrink-0">
+                                BUS
+                              </span>
+                            </>
+                          ) : track.frozen ? (
                             <Snowflake className="w-3 h-3 text-sky-400 shrink-0" />
                           ) : track.type === 'midi' ? (
                             <Music className="w-3 h-3 text-violet-400 shrink-0" />
@@ -626,33 +923,95 @@ export const ArrangementView: React.FC = () => {
                             value={track.name}
                             onChange={(e) => updateTrack(track.id, { name: e.target.value })}
                             onClick={(e) => e.stopPropagation()}
+                            title="Click to rename track"
                             className="bg-transparent text-xs font-semibold text-slate-100 truncate focus:outline-none focus:bg-slate-900 rounded px-0.5 w-full"
                           />
                         </div>
 
                         <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (track.frozen) unfreezeTrack(track.id);
-                              else freezeTrack(track.id);
-                            }}
-                            className={`p-1 rounded ${
-                              track.frozen
-                                ? 'bg-sky-500/25 text-sky-300'
-                                : 'text-slate-500 hover:text-sky-300 hover:bg-slate-800'
-                            }`}
-                            title={track.frozen ? 'Unfreeze Track' : 'Freeze Track (Bake MIDI+FX to Audio)'}
-                          >
-                            <Snowflake className="w-3 h-3" />
-                          </button>
+                          {isReturn ? (
+                            <span className="text-[9px] font-mono text-emerald-300/80 pr-0.5">
+                              {track.devices.filter((d) => d.enabled).length}fx
+                            </span>
+                          ) : isSubmix ? (
+                            <>
+                              <span className="text-[9px] font-mono text-sky-300/80 pr-0.5">
+                                {submixChildren.length}t
+                              </span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  unpackSubmix(track.id);
+                                }}
+                                className="p-1 rounded text-sky-300 hover:text-amber-300 hover:bg-slate-800"
+                                title="Unpack Submix (release all child tracks back to top level)"
+                              >
+                                <FolderOutput className="w-3 h-3" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  setSubmixMenu({ x: rect.left, y: rect.bottom + 4, track });
+                                }}
+                                className={`p-1 rounded ${
+                                  parentSubmix
+                                    ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                                    : 'text-slate-500 hover:text-sky-300 hover:bg-slate-800'
+                                }`}
+                                title={
+                                  parentSubmix
+                                    ? `In Submix "${parentSubmix.name}" — click to move or unpack`
+                                    : 'Pack track into a Submix Bus'
+                                }
+                              >
+                                {parentSubmix ? (
+                                  <FolderOutput className="w-3 h-3" />
+                                ) : (
+                                  <FolderPlus className="w-3 h-3" />
+                                )}
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleTakeLanes(track.id);
+                                }}
+                                className={`p-1 rounded ${
+                                  track.takeLanesExpanded
+                                    ? 'bg-amber-500/25 text-amber-300'
+                                    : 'text-slate-500 hover:text-amber-300 hover:bg-slate-800'
+                                }`}
+                                title="Toggle Comping Take Lanes (Ableton 11+ / Bitwig Comping)"
+                              >
+                                <ListTree className="w-3 h-3" />
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (track.frozen) unfreezeTrack(track.id);
+                                  else freezeTrack(track.id);
+                                }}
+                                className={`p-1 rounded ${
+                                  track.frozen
+                                    ? 'bg-sky-500/25 text-sky-300'
+                                    : 'text-slate-500 hover:text-sky-300 hover:bg-slate-800'
+                                }`}
+                                title={track.frozen ? 'Unfreeze Track' : 'Freeze Track (Bake MIDI+FX to Audio)'}
+                              >
+                                <Snowflake className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
                               deleteTrack(track.id);
                             }}
                             className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800"
-                            title="Delete Track"
+                            title={isSubmix ? 'Delete Submix (keeps child tracks)' : 'Delete Track'}
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -671,7 +1030,7 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-amber-500 text-slate-950 border-amber-400'
                               : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
                           }`}
-                          title="Mute"
+                          title={track.muted ? 'Unmute Track' : 'Mute Track'}
                         >
                           M
                         </button>
@@ -685,24 +1044,26 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-cyan-400 text-slate-950 border-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.5)]'
                               : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
                           }`}
-                          title="Solo"
+                          title={track.solo ? 'Unsolo Track' : 'Solo Track (Isolate in Mix)'}
                         >
                           S
                         </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            updateTrack(track.id, { armed: !track.armed });
-                          }}
-                          className={`w-5 h-5 rounded flex items-center justify-center border ${
-                            track.armed
-                              ? 'bg-rose-500 text-white border-rose-400 shadow-[0_0_8px_rgba(244,63,94,0.6)]'
-                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-rose-300'
-                          }`}
-                          title="Arm Track for Recording / Live MIDI Input"
-                        >
-                          <Mic className="w-2.5 h-2.5" />
-                        </button>
+                        {!isSubmix && !isReturn && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateTrack(track.id, { armed: !track.armed });
+                            }}
+                            className={`w-5 h-5 rounded flex items-center justify-center border ${
+                              track.armed
+                                ? 'bg-rose-500 text-white border-rose-400 shadow-[0_0_8px_rgba(244,63,94,0.6)]'
+                                : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-rose-300'
+                            }`}
+                            title="Arm Track for Recording / Live MIDI Input"
+                          >
+                            <Mic className="w-2.5 h-2.5" />
+                          </button>
+                        )}
 
                         <input
                           type="range"
@@ -714,7 +1075,7 @@ export const ArrangementView: React.FC = () => {
                           onChange={(e) =>
                             updateTrack(track.id, { volume: parseFloat(e.target.value) })
                           }
-                          className="flex-1 accent-cyan-400 h-1"
+                          className={`flex-1 h-1 ${isSubmix ? 'accent-sky-400' : 'accent-cyan-400'}`}
                           title={`Volume: ${Math.round(track.volume * 100)}%`}
                         />
 
@@ -732,6 +1093,67 @@ export const ArrangementView: React.FC = () => {
                           title={`Pan: ${track.pan === 0 ? 'C' : track.pan < 0 ? `L${Math.round(-track.pan * 100)}` : `R${Math.round(track.pan * 100)}`}`}
                         />
                       </div>
+                      {/* Automation Target Selector OR Compact Sends A/B row */}
+                      {automationMode ? (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex items-center gap-1 mt-0.5"
+                        >
+                          <select
+                            value={activeAutoTarget}
+                            onChange={(e) =>
+                              setTrackAutomationTarget(track.id, e.target.value as AutomationTarget)
+                            }
+                            title="Choose parameter for this track's automation envelope lane"
+                            className="flex-1 bg-slate-950 border border-pink-500/40 rounded px-1 py-0.5 text-[9px] font-mono text-pink-200 focus:outline-none"
+                          >
+                            {AUTOMATION_TARGETS.map((m) => (
+                              <option key={m.target} value={m.target}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() => clearAutomationLane(track.id, activeAutoTarget)}
+                            className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[8px] text-slate-400 hover:text-rose-300"
+                            title="Clear automation points on this parameter"
+                          >
+                            Clr
+                          </button>
+                        </div>
+                      ) : (
+                        !isReturn &&
+                        returnTracks.length > 0 && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1.5 mt-0.5"
+                          >
+                            {returnTracks.slice(0, 2).map((ret) => {
+                              const lvl = track.sends?.[ret.id] ?? 0;
+                              return (
+                                <label
+                                  key={ret.id}
+                                  className="flex items-center gap-1 flex-1 text-[8px] font-mono text-slate-400"
+                                  title={`Send to ${ret.name}: ${Math.round(lvl * 100)}%`}
+                                >
+                                  <span style={{ color: ret.color }}>{ret.returnLabel || 'S'}</span>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    value={lvl}
+                                    onChange={(e) =>
+                                      setTrackSend(track.id, ret.id, parseFloat(e.target.value))
+                                    }
+                                    className="w-full h-1 accent-emerald-400"
+                                  />
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )
+                      )}
                     </div>
 
                     {/* Vertical Track Stereo Peak Meter */}
@@ -758,7 +1180,7 @@ export const ArrangementView: React.FC = () => {
                     }}
                     onDrop={(e) => {
                       e.stopPropagation();
-                      handleDropAudioFile(e, track);
+                      if (!isSubmix) handleDropAudioFile(e, track);
                     }}
                   >
                     {/* Bar Grid Lines */}
@@ -766,7 +1188,9 @@ export const ArrangementView: React.FC = () => {
                       <div
                         key={barIdx}
                         style={{ left: barIdx * 4 * pixelsPerBeat }}
-                        className="absolute top-0 bottom-0 border-l border-slate-800/70 pointer-events-none"
+                        className={`absolute top-0 bottom-0 border-l pointer-events-none ${
+                          isSubmix ? 'border-sky-500/15' : 'border-slate-800/70'
+                        }`}
                       />
                     ))}
 
@@ -779,6 +1203,70 @@ export const ArrangementView: React.FC = () => {
                         }}
                         className="absolute top-0 bottom-0 bg-cyan-500/[0.03] pointer-events-none"
                       />
+                    )}
+
+                    {/* Return Bus Lane Info Pill */}
+                    {isReturn && (
+                      <div className="sticky left-[268px] top-2.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 mt-3 rounded-full bg-[#091c18]/90 border border-emerald-400/35 text-[9px] text-emerald-200 pointer-events-none">
+                        <span className="font-bold text-emerald-300">RETURN {track.returnLabel} BUS:</span>
+                        {track.devices.map((d) => (
+                          <span
+                            key={d.id}
+                            className={`px-1 rounded font-mono ${
+                              d.enabled
+                                ? 'bg-emerald-500/20 text-emerald-200'
+                                : 'bg-slate-900 text-slate-500 line-through'
+                            }`}
+                          >
+                            {d.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Submix Lane: Grouped Child Clip Summary + Active FX Pills */}
+                    {isSubmix && (
+                      <>
+                        {submixChildren.map((child, childIdx) => {
+                          const bandH = Math.max(
+                            8,
+                            Math.floor((track.height - 24) / Math.max(1, submixChildren.length))
+                          );
+                          return child.clips.map((c) => (
+                            <div
+                              key={`${child.id}_${c.id}`}
+                              style={{
+                                left: c.startBeat * pixelsPerBeat,
+                                width: Math.max(8, c.durationBeats * pixelsPerBeat),
+                                top: 20 + childIdx * bandH,
+                                height: Math.max(6, bandH - 2),
+                                backgroundColor: `${child.color}44`,
+                                borderColor: `${child.color}88`,
+                              }}
+                              className="absolute rounded-sm border pointer-events-none"
+                            />
+                          ));
+                        })}
+                        <div className="sticky left-[268px] top-1 inline-flex items-center gap-1.5 px-2 py-0.5 mt-1 rounded-full bg-[#0b1324]/90 border border-sky-400/35 text-[9px] text-sky-200 pointer-events-none">
+                          <span className="font-bold text-sky-300">SUBMIX FX:</span>
+                          {track.devices.length === 0 ? (
+                            <span className="text-slate-400">Click to add FX / LFO Tool / Gross Beat / VST3</span>
+                          ) : (
+                            track.devices.map((d) => (
+                              <span
+                                key={d.id}
+                                className={`px-1 rounded font-mono ${
+                                  d.enabled
+                                    ? 'bg-sky-500/20 text-sky-200'
+                                    : 'bg-slate-900 text-slate-500 line-through'
+                                }`}
+                              >
+                                {d.name}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </>
                     )}
 
                     {/* Clips */}
@@ -981,28 +1469,129 @@ export const ArrangementView: React.FC = () => {
                         </div>
                       );
                     })}
+                    {/* Automation Envelope Overlay (Active when Automation Mode is ON) */}
+                    {automationMode && (
+                      <AutomationOverlay
+                        track={track}
+                        pixelsPerBeat={pixelsPerBeat}
+                        totalWidth={totalWidth}
+                        height={Math.max(92, track.height)}
+                        snapBeat={snapBeat}
+                        onUpsertPoint={upsertAutomationPoint}
+                        onDeletePoint={deleteAutomationPoint}
+                      />
+                    )}
                   </div>
                 </div>
+
+                {/* Expandable Comping Take Lanes (Ableton 11+ / Bitwig Comping) */}
+                {track.takeLanesExpanded && !isSubmix && !isReturn && (
+                  <div className="flex flex-col bg-[#080c14] border-b border-amber-500/25">
+                    {(track.takeLanes || []).map((lane) => (
+                      <div key={lane.id} className="flex h-11 border-b border-slate-800/60">
+                        <div
+                          style={{ width: headerWidth }}
+                          className="sticky left-0 z-20 shrink-0 bg-[#0d1422] border-r border-slate-800 px-3 flex items-center justify-between gap-1"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-1.5 h-4 rounded-sm bg-amber-400/70 shrink-0" />
+                            <span className="text-[10px] font-semibold text-amber-200 truncate">
+                              {lane.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addTakeLaneFromCurrent(track.id);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 hover:bg-amber-500/30 text-[8px] font-bold"
+                              title="Snapshot current track clips as a new Take Lane"
+                            >
+                              + Take
+                            </button>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteTakeLane(track.id, lane.id);
+                              }}
+                              className="p-0.5 text-slate-500 hover:text-rose-400"
+                              title="Delete Take Lane"
+                            >
+                              <Trash2 className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ width: totalWidth }} className="relative h-full overflow-hidden">
+                          {lane.clips.map((tc) => (
+                            <button
+                              key={tc.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                promoteTakeClipToMain(track.id, lane.id, tc.id);
+                              }}
+                              style={{
+                                left: tc.startBeat * pixelsPerBeat,
+                                width: Math.max(36, tc.durationBeats * pixelsPerBeat),
+                                borderColor: `${tc.color}88`,
+                                backgroundColor: `${tc.color}25`,
+                              }}
+                              className="absolute top-1 bottom-1 rounded border px-1.5 flex items-center justify-between text-[9px] text-slate-100 hover:brightness-125 hover:border-amber-300 cursor-pointer"
+                              title={`Click to Comp "${tc.name}" into main track lane`}
+                            >
+                              <span className="truncate font-semibold">{tc.name}</span>
+                              <span className="text-[8px] font-mono text-amber-300 ml-1 shrink-0">
+                                ↑ Comp
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                </React.Fragment>
               );
             })}
 
             {/* Pinned Master Track Row */}
             <div
               onClick={() => selectTrack('trk_master')}
-              style={{ height: 74 }}
+              style={{ height: masterHeight }}
               className={`sticky bottom-0 z-20 flex border-t-2 border-amber-500/45 border-b border-slate-800 transition-colors cursor-pointer ${
                 selectedTrackId === 'trk_master'
                   ? 'bg-[#1a1824]'
                   : 'bg-[#111320] hover:bg-[#161829]'
               }`}
             >
+              {/* Drag top edge to resize Master Track row height */}
+              <div
+                onPointerDown={startMasterHeightResize}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  resetMasterHeight();
+                }}
+                title="Drag to resize Master Track height (double-click to reset)"
+                className="absolute left-0 right-0 top-[-3px] h-[6px] cursor-row-resize z-40 hover:bg-amber-400/75 transition-colors"
+              />
+
               {/* Sticky Left Master Header */}
               <div
-                style={{ width: HEADER_W }}
-                className={`sticky left-0 z-30 shrink-0 border-r border-slate-800 flex items-stretch ${
+                style={{ width: headerWidth }}
+                className={`sticky left-0 z-30 shrink-0 border-r border-slate-800 flex items-stretch relative ${
                   selectedTrackId === 'trk_master' ? 'bg-[#1f1b2c]' : 'bg-[#141626]'
                 }`}
               >
+                <div
+                  onPointerDown={startHeaderWidthResize}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    resetHeaderWidth();
+                  }}
+                  title="Drag to resize Track Header column (double-click to reset)"
+                  className="absolute right-[-3px] top-0 bottom-0 w-[6px] cursor-col-resize z-40 hover:bg-cyan-400/60 transition-colors"
+                />
                 <div
                   className="w-1.5 shrink-0 bg-gradient-to-b from-amber-400 via-orange-500 to-cyan-400"
                   style={{
@@ -1105,7 +1694,10 @@ export const ArrangementView: React.FC = () => {
                     className="absolute top-0 bottom-0 border-l border-amber-500/15 pointer-events-none"
                   />
                 ))}
-                <div className="sticky left-[272px] flex items-center gap-2 px-3 py-1 rounded-full bg-[#0c101c]/90 border border-amber-500/30 text-[10px] text-amber-200/90 pointer-events-none">
+                <div
+                  style={{ left: headerWidth + 16 }}
+                  className="sticky flex items-center gap-2 px-3 py-1 rounded-full bg-[#0c101c]/90 border border-amber-500/30 text-[10px] text-amber-200/90 pointer-events-none"
+                >
                   <span className="font-semibold">Master Bus FX Chain:</span>
                   {masterTrack.devices.length === 0 ? (
                     <span className="text-slate-400">Empty — click to add EQ, Compressor, Gross Beat, LFO Tool, or VST3</span>
@@ -1124,11 +1716,148 @@ export const ArrangementView: React.FC = () => {
                     ))
                   )}
                 </div>
+
+                {/* Master Tempo Automation Overlay when Automation Mode is ON (60..200 BPM) */}
+                {automationMode && (
+                  <svg
+                    width={totalWidth}
+                    height={masterHeight}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const beat = snapBeat((e.clientX - rect.left) / pixelsPerBeat);
+                      const usableH = Math.max(24, masterHeight - 16);
+                      const norm = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top - 8) / usableH));
+                      upsertTempoAutomationPoint(beat, Math.round(60 + norm * 140));
+                    }}
+                    className="absolute inset-0 z-10 cursor-crosshair bg-amber-950/25"
+                  >
+                    {(() => {
+                      const pts = [...(masterTrack.tempoAutomation || [])].sort((a, b) => a.beat - b.beat);
+                      const usableH = Math.max(24, masterHeight - 16);
+                      const valY = (v: number) => 8 + (1 - v) * usableH;
+                      const defNorm = Math.max(0, Math.min(1, (bpm - 60) / 140));
+                      const d =
+                        pts.length === 0
+                          ? `M 0 ${valY(defNorm)} L ${totalWidth} ${valY(defNorm)}`
+                          : [
+                              `M 0 ${valY(pts[0].value)}`,
+                              ...pts.map((pt) => `L ${pt.beat * pixelsPerBeat} ${valY(pt.value)}`),
+                              `L ${totalWidth} ${valY(pts[pts.length - 1].value)}`,
+                            ].join(' ');
+                      return (
+                        <>
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke="#fbbf24"
+                            strokeWidth={2}
+                            strokeDasharray={pts.length === 0 ? '5 4' : undefined}
+                          />
+                          {pts.map((pt) => (
+                            <g key={pt.id}>
+                              <circle
+                                cx={pt.beat * pixelsPerBeat}
+                                cy={valY(pt.value)}
+                                r={4.5}
+                                fill="#fbbf24"
+                                stroke="#090c14"
+                                strokeWidth={1.5}
+                                onDoubleClick={(ev) => {
+                                  ev.stopPropagation();
+                                  deleteTempoAutomationPoint(pt.id);
+                                }}
+                              />
+                              <text
+                                x={pt.beat * pixelsPerBeat + 6}
+                                y={Math.max(12, valY(pt.value) - 4)}
+                                fill="#fde68a"
+                                fontSize={8}
+                                fontFamily="monospace"
+                              >
+                                {Math.round(60 + pt.value * 140)}
+                              </text>
+                            </g>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </svg>
+                )}
               </div>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Track Submix Routing Popover */}
+      {submixMenu && (
+        <div
+          style={{
+            left: Math.min(window.innerWidth - 220, submixMenu.x),
+            top: Math.min(window.innerHeight - 240, submixMenu.y),
+          }}
+          className="fixed z-50 w-52 bg-[#111828] border border-sky-400/50 rounded-lg shadow-2xl p-1.5 text-xs flex flex-col gap-0.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-sky-300 border-b border-slate-800 truncate">
+            Submix Routing — {submixMenu.track.name}
+          </div>
+
+          <button
+            onClick={() => {
+              const packIds =
+                selectedTrackIds.includes(submixMenu.track.id) && selectedTrackIds.length > 1
+                  ? selectedTrackIds
+                  : [submixMenu.track.id];
+              createSubmixFromTracks(packIds);
+              setSubmixMenu(null);
+            }}
+            className="flex items-center gap-2 px-2 py-1.5 rounded text-sky-200 hover:bg-sky-500/20"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-sky-400" />
+            {selectedTrackIds.includes(submixMenu.track.id) && selectedTrackIds.length > 1
+              ? `Pack ${selectedTrackIds.length} Selected → New Submix`
+              : 'Pack into New Submix'}
+          </button>
+
+          {tracks
+            .filter((t) => t.type === 'submix')
+            .map((sub) => (
+              <button
+                key={sub.id}
+                onClick={() => {
+                  assignTrackToSubmix(submixMenu.track.id, sub.id);
+                  setSubmixMenu(null);
+                }}
+                className={`flex items-center gap-2 px-2 py-1.5 rounded ${
+                  submixMenu.track.parentSubmixId === sub.id
+                    ? 'bg-sky-500/25 text-sky-100 font-semibold'
+                    : 'text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Folder className="w-3.5 h-3.5 text-sky-400" />
+                <span className="truncate">Move to "{sub.name}"</span>
+              </button>
+            ))}
+
+          {submixMenu.track.parentSubmixId && (
+            <>
+              <div className="my-0.5 border-t border-slate-800" />
+              <button
+                onClick={() => {
+                  assignTrackToSubmix(submixMenu.track.id, null);
+                  setSubmixMenu(null);
+                }}
+                className="flex items-center gap-2 px-2 py-1.5 rounded text-amber-200 hover:bg-amber-500/20"
+              >
+                <FolderOutput className="w-3.5 h-3.5 text-amber-400" />
+                Unpack to Top Level
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Right-Click Clip Context Menu */}
       {ctxMenu && (
